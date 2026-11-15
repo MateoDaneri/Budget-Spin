@@ -546,3 +546,7 @@ all tested real samples, so no arithmetic reconciliation is claimed. Identical
 summaries are grouped in the view; the database uses Message-ID for idempotence.
 PDFs, attachment names, body text and individual statement lines are not saved.
 Nothing imported from the statement creates expenses, payments or balances.
+
+## Payment profiles
+
+The operational guide for database-backed payment profiles and bill allocations is `docs/RUNBOOK.html#payment-profiles`. It covers backup, migration, one-time private-draft import, startup, smoke checks and recovery. Profiles are edited in `/bills`; the draft file is not a runtime source. A profile match never changes balances or marks paid automatically.

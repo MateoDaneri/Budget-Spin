@@ -9,6 +9,8 @@
 // action file cannot.
 
 export const FORM_ERROR_MESSAGES = {
+  "invalid-payment-profile": "Could not save the profile. Check the bill, currency and rules. Transfers need a bank and the destination's last 3 or 4 digits; merchants need an exact descriptor and an empty bank. Own accounts cannot be used. Unlink payments before changing the bill.",
+  "payment-link-conflict": "Could not link that payment. Refresh and check that the profile is confirmed, the payment still matches only one bill, and neither the payment nor this bill month already has another link.",
   "missing-field": "A required field is missing. Fill in every required field and try again.",
   "invalid-number": "A numeric field has an invalid value.",
   "invalid-option": "One of the selected options is not valid.",
