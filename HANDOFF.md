@@ -16,7 +16,7 @@ code/git.
 
 | Aspect | Today |
 |---|---|
-| Development | Mac + Docker Compose (`docker-compose.yml`) |
+| Development | Workstation holds code and orchestrates work; builds, deployment tests, and deploys run on the server (optional local Docker Compose dev setup in `docker-compose.yml`) |
 | Delivery | Git + SSH over Tailscale; the prod compose still has `build: .`, so the server builds the image. CI already publishes an image to GHCR (Phase 3), but nothing deploys it yet (CD is Phase 4) |
 | Production | Traefik + non-root Next.js container (`docker-compose.prod.yml`) |
 | State | SQLite in a persistent Docker volume |
@@ -34,8 +34,10 @@ code/git.
   and compiles `scripts/pdf-sandbox.c` into `pdf-sandbox`. The runtime stage
   receives only those two outputs plus `node_modules/pdfjs-dist`; the compiler
   stays in the builder. It also carries `install-provider-secret.mjs`.
-- **Least privilege:** runs as `USER node` (uid 1000); code is root-owned
-  read-only, only `/app/data` is writable.
+- **Least privilege:** runs as `USER node` (uid 1000); app code is root-owned
+  read-only so `node` cannot overwrite it, and `/app/data` is the writable
+  persistent data directory (container rootfs is not set to `read_only: true`,
+  so standard temp paths such as `/tmp` remain writable).
 - **Startup:** `node migrate.mjs && node server.js` (no npm at runtime). The prod
   compose wraps it with a guard that aborts if `BUDGETSPIN_AUTH_SECRET` is unset.
 - **Routing:** Traefik labels on the app service; private hostname
@@ -49,7 +51,7 @@ code/git.
   integrations and the statement worker were added.
 
 ## App capabilities
-**Auth:** single local user `mdaneri` (legacy local-user data migrates to it);
+**Auth:** single local user (`<local-user>`; legacy local-user data migrates to it);
 first login initializes the password (hash + salt); session as signed HTTP-only
 cookie; credential comparison via `timingSafeEqual` (`src/auth/session.ts`);
 routes protected by `proxy.ts`; logout in header. 2FA modeled but **not enforced
@@ -292,7 +294,7 @@ creates no expense, payment or balance movement.
 ```
 runItauIngest() (purchase pass ends)
   → runStatementIngest()            own cursor + own quarantine; a failure does not rewind purchases
-      → statement-imap: read-only INBOX, From @itau.com.uy + subject "Envío de estado de cuenta Visa Itaú"
+      → statement-imap: read-only configured mailbox (default INBOX), From @itau.com.uy + subject "Envío de estado de cuenta Visa Itaú"
                         mail ≤ 8 MiB, exactly one PDF ≤ 4 MiB, ≤ 5 candidates per window
       → statement-pdf:  spawn pdf-sandbox → node --permission → statement-worker.mjs (PDF.js)
                         stdin = PDF, stdout = summary JSON (≤ 2 KB), 10 s timeout
@@ -306,7 +308,7 @@ failure here never rewinds the purchase cursor; the last run's status
 | Path | Role |
 |---|---|
 | `src/ingest/ingest-statement.ts` | `runStatementIngest()`: retries up to 5 quarantined UIDs, then scans IMAP windows until 5 candidates were handled, the mailbox end, or 10 windows; saves the cursor only after insert or quarantine; writes an `ingest_runs` row (`Statements retained for review.` / `Statement synchronization failed.`) |
-| `src/ingest/statement-imap.ts` | Read-only IMAP fetch; cursor key = SHA-256 of `visa-statement:` + mailbox key, so it never touches the purchase cursor |
+| `src/ingest/statement-imap.ts` | Read-only IMAP fetch on the configured mailbox (default `INBOX`); cursor key = SHA-256 of `visa-statement:` + mailbox key, so it never touches the purchase cursor |
 | `src/ingest/itau-statement.ts` | Pure: `isItauStatement` (sender + subject), `parseStatementItems` (fixed template, independent anchors, due date must repeat), `validStatementSummary` |
 | `src/ingest/statement-pdf.ts` | `readStatementPdf()`: spawns the sandbox with env `NODE_ENV` only, `cwd /tmp`, stderr ignored, generic errors |
 | `scripts/statement-worker.ts` | Child process: ≤ 4 MiB input, ≤ 12 pages, ≤ 40,000 text items; PDF.js with eval, scripting, XFA and font loading off |
@@ -328,8 +330,8 @@ failure here never rewinds the purchase cursor; the last run's status
 ## Data ownership & volumes
 | Location | Volume / file | Role |
 |---|---|---|
-| Mac, original dev | `budgetspin_budgetspin-data` | Historical records |
-| Mac, renamed project | `budgetspin-dev_budgetspin-data` | May be seed-only |
+| Workstation, original dev | `budgetspin_budgetspin-data` | Historical records |
+| Workstation, renamed project | `budgetspin-dev_budgetspin-data` | May be seed-only |
 | Server, production | `budgetspin-prod-data` | Production database |
 
 Backups and the dev→prod promotion procedure live in `RUNBOOK`. The database is

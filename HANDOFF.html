@@ -77,7 +77,7 @@
       <p>Goal: take BudgetSpin from a local-only Docker app to a self-hosted production app on a personal server reached over Tailscale, behind Traefik. Implemented incrementally, one phase per session.</p>
       <p><span class="badge done">Phase 3 done</span> &nbsp; <span class="badge next">Phase 4 next</span> &nbsp; (4/9 phases, 44%). Phases 0–3 complete: base hygiene, CI gates, a reproducible hardened image, and build &amp; publish in CI (Trivy gate, SBOM, private GHCR package tagged by SHA). Next: CD — CI triggers the deploy. Full detail in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a> — do not re-derive state from code/git.</p>
       <div class="grid two">
-        <div class="tile"><b>Development</b><p>Mac + Docker Compose (<code class="inline">docker-compose.yml</code>).</p></div>
+        <div class="tile"><b>Development</b><p>Workstation holds code and orchestrates work; builds, deployment tests, and deploys run on the server (optional local Docker Compose dev setup in <code class="inline">docker-compose.yml</code>).</p></div>
         <div class="tile"><b>Delivery</b><p>Git + SSH over Tailscale; the prod compose still has <code class="inline">build: .</code>, so the server builds the image. CI already publishes an image to GHCR (Phase 3), but nothing deploys it yet (CD is Phase 4).</p></div>
         <div class="tile"><b>Production</b><p>Traefik + non-root Next.js container (<code class="inline">docker-compose.prod.yml</code>).</p></div>
         <div class="tile"><b>State</b><p>SQLite in a persistent Docker volume.</p></div>
@@ -89,7 +89,7 @@
       <ul>
         <li><strong>Image:</strong> multi-stage Dockerfile. Builder runs <code class="inline">npm ci</code> + <code class="inline">next build</code>; the final stage carries only the Next <code class="inline">standalone</code> output + <code class="inline">.next/static</code> + <code class="inline">public</code> + an esbuild-bundled <code class="inline">migrate.mjs</code>. No devDeps, no toolchain, no <code class="inline">src/</code>. Base <code class="inline">node:24-slim</code> pinned by digest (<code class="inline">sha256:6f7b03f…</code> on both stages). The runtime stage applies Debian security updates and removes <code class="inline">npm</code>, <code class="inline">npx</code>, <code class="inline">yarn</code> and <code class="inline">corepack</code> from the base image (since 2026-11-11); the dev compose builds the <code class="inline">builder</code> stage, which keeps npm.</li>
         <li><strong>Statement worker (PR #81):</strong> the builder also installs <code class="inline">gcc</code> + <code class="inline">libc6-dev</code>, bundles <code class="inline">scripts/statement-worker.ts</code> into <code class="inline">statement-worker.mjs</code> with esbuild and compiles <code class="inline">scripts/pdf-sandbox.c</code> into <code class="inline">pdf-sandbox</code>. The runtime stage receives only those two outputs plus <code class="inline">node_modules/pdfjs-dist</code>; the compiler stays in the builder. It also carries <code class="inline">install-provider-secret.mjs</code>.</li>
-        <li><strong>Least privilege:</strong> runs as <code class="inline">USER node</code> (uid 1000); code is root-owned read-only, only <code class="inline">/app/data</code> is writable.</li>
+        <li><strong>Least privilege:</strong> runs as <code class="inline">USER node</code> (uid 1000); app code is root-owned read-only so <code class="inline">node</code> cannot overwrite it, and <code class="inline">/app/data</code> is the writable persistent data directory (container rootfs is not set to <code class="inline">read_only: true</code>, so standard temp paths such as <code class="inline">/tmp</code> remain writable).</li>
         <li><strong>Startup:</strong> <code class="inline">node migrate.mjs &amp;&amp; node server.js</code> (no npm at runtime). The prod compose wraps it with a guard that aborts if <code class="inline">BUDGETSPIN_AUTH_SECRET</code> is unset.</li>
         <li><strong>Routing:</strong> Traefik labels on the app service; private hostname <code class="inline">budget-spin.ts.local</code> over Tailscale; no host port published.</li>
         <li><strong>Data:</strong> SQLite at <code class="inline">/app/data/budgetspin.sqlite</code> in volume <code class="inline">budgetspin-prod-data</code>; created/seeded by <code class="inline">migrate()</code> on first start; persists across deploys. The image contains <em>no</em> database (see <a href="BITACORA-OBSTACULOS.html">OBS-008</a>).</li>
@@ -104,7 +104,7 @@
       <h2>App capabilities</h2>
       <h3>Auth</h3>
       <ul>
-        <li>Single local user <code class="inline">mdaneri</code>; legacy local-user data migrates to it. First login initializes the password (stored as hash + salt).</li>
+        <li>Single local user (<code class="inline">&lt;local-user&gt;</code>); legacy local-user data migrates to it. First login initializes the password (stored as hash + salt).</li>
         <li>Session as a signed HTTP-only cookie; credential comparison via <code class="inline">timingSafeEqual</code> (<code class="inline">src/auth/session.ts</code>); routes protected by <code class="inline">proxy.ts</code>; logout in the header.</li>
         <li>2FA is modeled for later but <strong>not enforced yet</strong>.</li>
         <li><strong>API auth model:</strong> every <code class="inline">/api/*</code> route goes through <code class="inline">proxy.ts</code>; the allow/deny decision is <code class="inline">decideAccess</code> in <code class="inline">src/auth/access-policy.ts</code> (default closed). Without a session a page redirects to <code class="inline">/login?next=…</code> and an API path gets <strong>401 JSON</strong>. Only <code class="inline">/api/ingest/itau</code> and <code class="inline">/api/ingest/splitwise</code> skip the session (exact path match) because they check their own bearer token. <code class="inline">/api/fx-rate</code> also checks the session itself.</li>
@@ -351,16 +351,17 @@
       <figure style="margin:8px 0;">
         <svg viewBox="0 0 860 250" width="100%" role="img" aria-labelledby="visa-title visa-desc" style="max-width:100%; height:auto; font-family:ui-sans-serif, system-ui, sans-serif;">
           <title id="visa-title">Visa statement ingest flow</title>
-          <desc id="visa-desc">After the purchase pass, runStatementIngest reads statement e-mails over read-only IMAP with its own cursor. The single PDF attachment is passed on stdin to pdf-sandbox, which applies resource limits and a seccomp filter and runs statement-worker.mjs under the Node permission model. The worker returns a small summary JSON. Valid summaries go to the card_statements table and are shown on the Bills page; unreadable ones go to a quarantine by UID and are retried. A red dashed box marks the sandboxed process.</desc>
+          <desc id="visa-desc">After the purchase pass, runStatementIngest reads statement e-mails from the configured mailbox (default INBOX) over read-only IMAP with its own cursor. The single PDF attachment is passed on stdin to pdf-sandbox, which applies resource limits and a seccomp filter and runs statement-worker.mjs under the Node permission model. The worker returns a small summary JSON. Valid summaries go to the card_statements table and are shown on the Bills page; unreadable ones go to a quarantine by UID and are retried. A red dashed box marks the sandboxed process.</desc>
           <defs>
             <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#183153"/></marker>
           </defs>
           <rect x="300" y="12" width="300" height="104" rx="12" fill="none" stroke="#a83a31" stroke-width="1.6" stroke-dasharray="6 4"/>
           <text x="450" y="132" text-anchor="middle" font-size="11.5" fill="#a83a31" font-weight="700">sandbox: no sockets, no writes, no credentials, 10 s</text>
           <g font-size="12.5" fill="#15202b">
-            <rect x="10" y="36" width="130" height="58" rx="10" fill="#e7eef8" stroke="#183153"/>
-            <text x="75" y="60" text-anchor="middle" font-weight="700">Mailbox (INBOX)</text>
-            <text x="75" y="78" text-anchor="middle">IMAP, read-only</text>
+            <rect x="6" y="36" width="138" height="58" rx="10" fill="#e7eef8" stroke="#183153"/>
+            <text x="75" y="55" text-anchor="middle" font-weight="700">Configured mailbox</text>
+            <text x="75" y="71" text-anchor="middle">(default INBOX)</text>
+            <text x="75" y="87" text-anchor="middle">IMAP, read-only</text>
 
             <rect x="160" y="36" width="120" height="58" rx="10" fill="#fde6e2" stroke="#a83a31"/>
             <text x="220" y="56" text-anchor="middle" font-weight="700">statement-imap</text>
@@ -390,7 +391,7 @@
             <text x="645" y="208" text-anchor="middle">by UID, retried (5 / pass)</text>
           </g>
           <g stroke="#183153" stroke-width="1.6" fill="none" marker-end="url(#arr2)">
-            <line x1="140" y1="65" x2="158" y2="65"/>
+            <line x1="144" y1="65" x2="158" y2="65"/>
             <line x1="280" y1="65" x2="313" y2="65"/>
             <line x1="440" y1="65" x2="453" y2="65"/>
             <line x1="585" y1="65" x2="596" y2="65"/>
@@ -405,7 +406,7 @@
         <thead><tr><th>Path</th><th>Role</th></tr></thead>
         <tbody>
           <tr><td><code class="inline">src/ingest/ingest-statement.ts</code></td><td><code class="inline">runStatementIngest()</code>: retries up to 5 quarantined UIDs, then scans IMAP windows until 5 candidates were handled, the mailbox end, or 10 windows; saves the cursor only after insert or quarantine; writes an <code class="inline">ingest_runs</code> row (<code class="inline">Statements retained for review.</code> / <code class="inline">Statement synchronization failed.</code>).</td></tr>
-          <tr><td><code class="inline">src/ingest/statement-imap.ts</code></td><td>Read-only IMAP fetch; cursor key = SHA-256 of <code class="inline">visa-statement:</code> + mailbox key, so it never touches the purchase cursor.</td></tr>
+          <tr><td><code class="inline">src/ingest/statement-imap.ts</code></td><td>Read-only IMAP fetch on the configured mailbox (default <code class="inline">INBOX</code>); cursor key = SHA-256 of <code class="inline">visa-statement:</code> + mailbox key, so it never touches the purchase cursor.</td></tr>
           <tr><td><code class="inline">src/ingest/itau-statement.ts</code></td><td>Pure: <code class="inline">isItauStatement</code> (sender + subject), <code class="inline">parseStatementItems</code> (fixed template, independent anchors, due date must repeat), <code class="inline">validStatementSummary</code>.</td></tr>
           <tr><td><code class="inline">src/ingest/statement-pdf.ts</code></td><td><code class="inline">readStatementPdf()</code>: spawns the sandbox with env <code class="inline">NODE_ENV</code> only, <code class="inline">cwd /tmp</code>, stderr ignored, generic errors.</td></tr>
           <tr><td><code class="inline">scripts/statement-worker.ts</code></td><td>Child process: ≤ 4 MiB input, ≤ 12 pages, ≤ 40,000 text items; PDF.js with eval, scripting, XFA and font loading off.</td></tr>
@@ -428,8 +429,8 @@
       <h2>Data ownership &amp; volumes</h2>
       <table>
         <tr><th>Location</th><th>Volume / file</th><th>Role</th></tr>
-        <tr><td>Mac, original dev</td><td><code class="inline">budgetspin_budgetspin-data</code></td><td>Historical records</td></tr>
-        <tr><td>Mac, renamed project</td><td><code class="inline">budgetspin-dev_budgetspin-data</code></td><td>May be seed-only</td></tr>
+        <tr><td>Workstation, original dev</td><td><code class="inline">budgetspin_budgetspin-data</code></td><td>Historical records</td></tr>
+        <tr><td>Workstation, renamed project</td><td><code class="inline">budgetspin-dev_budgetspin-data</code></td><td>May be seed-only</td></tr>
         <tr><td>Server, production</td><td><code class="inline">budgetspin-prod-data</code></td><td>Production database</td></tr>
       </table>
       <p>Backups and the dev→prod promotion procedure live in <a href="RUNBOOK.html">RUNBOOK</a>. The database is the one thing that can't be rebuilt — back up before destructive operations.</p>
