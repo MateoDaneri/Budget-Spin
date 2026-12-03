@@ -21,7 +21,8 @@ export const FORM_ERROR_MESSAGES = {
   "invalid-date": "Enter a valid date that is not in the future.",
   "invalid-currency-code": "Currency code must be exactly three letters, like GBP.",
   "invalid-currency-details": "Currency name must be at most 64 characters and the symbol at most 8.",
-  "invalid-minor-unit": "Minor unit must be a whole number from 0 to 6."
+  "invalid-minor-unit": "Minor unit must be a whole number from 0 to 6.",
+  "currency-exists": "That currency already exists. Its minor unit cannot be changed because stored amounts depend on it."
 } as const;
 
 export type FormErrorCode = keyof typeof FORM_ERROR_MESSAGES | "unexpected";

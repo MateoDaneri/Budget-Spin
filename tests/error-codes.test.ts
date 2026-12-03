@@ -20,7 +20,9 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/src/db/repository", () => ({
+  CurrencyPrecisionChangeError: class CurrencyPrecisionChangeError extends Error {},
   DefaultExpenseGroupError: class DefaultExpenseGroupError extends Error {},
+  UnknownCurrencyError: class UnknownCurrencyError extends Error {},
   deactivateCategory: vi.fn(),
   deactivateExpenseGroup: vi.fn(),
   deleteFinancialPlan: vi.fn(),
@@ -50,7 +52,17 @@ vi.mock("@/src/auth/session", () => ({
 }));
 
 import * as repository from "@/src/db/repository";
-import { getBaseCurrency, listCurrencies, saveCurrency, setBaseCurrency, upsertCategory, upsertPlanItem, upsertRecurringExpense } from "@/src/db/repository";
+import {
+  CurrencyPrecisionChangeError,
+  UnknownCurrencyError,
+  getBaseCurrency,
+  listCurrencies,
+  saveCurrency,
+  setBaseCurrency,
+  upsertCategory,
+  upsertPlanItem,
+  upsertRecurringExpense
+} from "@/src/db/repository";
 import { getCurrentSession, setUserPassword, isPasswordConfigured, verifyCredentials } from "@/src/auth/session";
 import {
   FORM_ERROR_MESSAGES,
@@ -234,6 +246,10 @@ describe("currency settings redirect with codes", () => {
   const currencyForm = (overrides: Record<string, string> = {}) =>
     form({ baseCurrency: "USD", newCode: "gbp", newName: "Pound Sterling", newSymbol: "£", newMinorUnit: "2", ...overrides });
 
+  beforeEach(() => {
+    vi.mocked(listCurrencies).mockReturnValue([USD]);
+  });
+
   it("saves a valid currency, upper-casing the code", async () => {
     expect(await redirectedTo(saveCurrencySettingsAction(currencyForm()))).toBe("/setup");
     expect(saveCurrency).toHaveBeenCalledWith({ code: "GBP", name: "Pound Sterling", symbol: "£", minorUnit: 2, isBase: false });
@@ -275,6 +291,30 @@ describe("currency settings redirect with codes", () => {
       throw new Error("Unknown currency: <script>");
     });
     expect(await redirectedTo(saveCurrencySettingsAction(currencyForm()))).toBe("/setup?error=unexpected");
+  });
+
+  it("refuses to redefine an existing currency and an unknown base currency before writing", async () => {
+    expect(await redirectedTo(saveCurrencySettingsAction(currencyForm({ newCode: "usd", newMinorUnit: "3" })))).toBe("/setup?error=currency-exists");
+    expect(await redirectedTo(saveCurrencySettingsAction(currencyForm({ baseCurrency: "XXX" })))).toBe("/setup?error=unknown-currency");
+    expect(await redirectedTo(saveCurrencySettingsAction(form({ baseCurrency: CRAFTED })))).toBe("/setup?error=unknown-currency");
+    expect(saveCurrency).not.toHaveBeenCalled();
+    expect(setBaseCurrency).not.toHaveBeenCalled();
+  });
+
+  it("allows making the currency added in the same request the base", async () => {
+    expect(await redirectedTo(saveCurrencySettingsAction(currencyForm({ baseCurrency: "GBP" })))).toBe("/setup");
+    expect(setBaseCurrency).toHaveBeenCalledWith("GBP");
+  });
+
+  it("maps repository guards to the same fixed codes", async () => {
+    vi.mocked(saveCurrency).mockImplementationOnce(() => {
+      throw new CurrencyPrecisionChangeError("race");
+    });
+    expect(await redirectedTo(saveCurrencySettingsAction(currencyForm()))).toBe("/setup?error=currency-exists");
+    vi.mocked(setBaseCurrency).mockImplementationOnce(() => {
+      throw new UnknownCurrencyError("race");
+    });
+    expect(await redirectedTo(saveCurrencySettingsAction(form({ baseCurrency: "USD" })))).toBe("/setup?error=unknown-currency");
   });
 });
 

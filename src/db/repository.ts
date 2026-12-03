@@ -782,25 +782,56 @@ export function getBaseCurrency() {
   return base;
 }
 
+/** A currency code that is not configured (e.g. a base currency that does not exist). */
+export class UnknownCurrencyError extends Error {}
+
+/**
+ * Changing the minor unit of an existing currency would reinterpret every stored
+ * `amount_minor` in that currency (e.g. 12345 cents = 123.45 would become 12.345),
+ * so it is refused; only the name and symbol can be updated.
+ */
+export class CurrencyPrecisionChangeError extends Error {}
+
 export function saveCurrency(input: Currency) {
   migrate();
-  getDb()
-    .prepare(`
+  const db = getDb();
+  const code = input.code.toUpperCase();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = db.prepare("SELECT minor_unit FROM currencies WHERE code = ?").get(code) as { minor_unit: number } | undefined;
+    if (existing && existing.minor_unit !== input.minorUnit) {
+      throw new CurrencyPrecisionChangeError(`Minor unit of ${code} cannot change.`);
+    }
+    db.prepare(`
       INSERT INTO currencies (code, name, symbol, minor_unit, is_base)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(code) DO UPDATE SET
         name = excluded.name,
-        symbol = excluded.symbol,
-        minor_unit = excluded.minor_unit
-    `)
-    .run(input.code.toUpperCase(), input.name, input.symbol, input.minorUnit, input.isBase ? 1 : 0);
+        symbol = excluded.symbol
+    `).run(code, input.name, input.symbol, input.minorUnit, input.isBase ? 1 : 0);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
+/** Moves the base flag atomically; an unknown code leaves the current base untouched. */
 export function setBaseCurrency(code: string) {
   migrate();
   const db = getDb();
-  db.exec("UPDATE currencies SET is_base = 0");
-  db.prepare("UPDATE currencies SET is_base = 1 WHERE code = ?").run(code);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!db.prepare("SELECT 1 FROM currencies WHERE code = ?").get(code)) {
+      throw new UnknownCurrencyError(`Unknown currency ${code}.`);
+    }
+    db.exec("UPDATE currencies SET is_base = 0");
+    db.prepare("UPDATE currencies SET is_base = 1 WHERE code = ?").run(code);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function listCategories(type?: CategoryType, activeOnly = true): Category[] {

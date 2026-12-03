@@ -481,7 +481,7 @@ stays observation; enforcement only starts when the variable says so.
 |---|---|
 | unset, blank or `observe` | as above: verdict recorded and shown, nothing blocked |
 | `enforce` | every bank notice (purchase, transfer, bill payment, card payment) whose verdict is not `pass` is quarantined with reason `unauthenticated` **before** it is parsed or inserted; `pass` notices import as usual |
-| anything else (e.g. `enforced`) | the pass fails before fetching any mail; the route answers 500 `Ingest failed.` (fail closed, never a silent fallback to `observe`) |
+| anything else (e.g. `enforced`) | the pass fails before fetching any mail, records a failed `ingest_runs` row, and the route answers 500 `Ingest failed.` (fail closed, never a silent fallback to `observe`) |
 
 Spaces and case are ignored. Only turn it on after the counts above show real
 bank notices as `pass` (otherwise every notice is retained):

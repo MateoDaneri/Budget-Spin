@@ -402,11 +402,12 @@ describe("sender authentication enforcement (MEJ-002, ITAU_IMAP_SENDER_AUTH_MODE
     expect(readQuarantine(key)).toEqual([]);
   });
 
-  it("fails closed on an unknown mode before fetching any mail", async () => {
+  it("fails closed on an unknown mode before fetching any mail and records a failed run", async () => {
     process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforced";
     let fetched = false;
     await expect(runItauIngest({ fetcher: async () => { fetched = true; return batch([aviso()]); } })).rejects.toThrow("ITAU_IMAP_SENDER_AUTH_MODE");
     expect(fetched).toBe(false);
     expect(listTransactions()).toHaveLength(0);
+    expect(lastRun()).toEqual({ status: "error", error: "IMAP synchronization failed." });
   });
 });

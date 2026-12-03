@@ -53,8 +53,9 @@ session (exact path match) because they check their own bearer token.
 `/api/fx-rate` also checks the session itself. The proxy verifies the session
 cookie's HMAC with `crypto.subtle.verify` (constant time; strict base64url
 decoding in `src/auth/session-token.ts`, malformed values fail closed). Every
-server action, including all of `src/actions/forms.ts`, checks
-`getCurrentSession()` itself (defense in depth behind the proxy; branch
+protected server action, including all of `src/actions/forms.ts`, checks
+`getCurrentSession()` itself (auth actions intentionally do not require a prior
+session; defense in depth behind the proxy; branch
 `neon/fix-app-security-hardening`, not merged yet). Form and login errors travel as
 fixed codes in `?error=` and pages map them to fixed text
 (`src/actions/error-codes.ts`); the query value is never rendered.
@@ -230,7 +231,8 @@ observation mode):
   yet): `ITAU_IMAP_SENDER_AUTH_MODE=enforce` quarantines every bank notice
   (purchase, transfer, bill payment, card payment) whose verdict is not `pass`,
   with reason `unauthenticated`, before it is parsed or inserted. Unset/blank =
-  `observe`; any other value fails the pass before fetching mail. Turning it on
+  `observe`; any other value fails the pass before fetching mail and records a
+  failed `ingest_runs` row. Turning it on
   is pending a decision after checking real notices (MEJ-002, `RUNBOOK`).
 
 - Other boundaries in the code: the trigger token can only start a pass (it

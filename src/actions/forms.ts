@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
+  CurrencyPrecisionChangeError,
   DefaultExpenseGroupError,
+  UnknownCurrencyError,
   deactivateCategory,
   deactivateExpenseGroup,
   deleteFinancialPlan,
@@ -219,23 +221,38 @@ export async function saveCurrencySettingsAction(formData: FormData) {
   if (!(await getCurrentSession())) redirect("/login");
 
   try {
-    const newCode = optionalString(formData.get("newCode"));
-
-    if (newCode) {
-      saveCurrency({
-        code: parseCurrencyCode(newCode),
-        name: boundedString(formData.get("newName"), "Currency name", MAX_CURRENCY_NAME_LENGTH),
-        symbol: boundedString(formData.get("newSymbol"), "Currency symbol", MAX_CURRENCY_SYMBOL_LENGTH),
-        minorUnit: parseMinorUnit(formData.get("newMinorUnit")),
-        isBase: false
-      });
+    // Validate everything before writing, so a rejected request changes nothing.
+    const existingCodes = new Set(listCurrencies().map((currency) => currency.code));
+    const rawNewCode = optionalString(formData.get("newCode"));
+    const newCurrency = rawNewCode
+      ? {
+          code: parseCurrencyCode(rawNewCode),
+          name: boundedString(formData.get("newName"), "Currency name", MAX_CURRENCY_NAME_LENGTH),
+          symbol: boundedString(formData.get("newSymbol"), "Currency symbol", MAX_CURRENCY_SYMBOL_LENGTH),
+          minorUnit: parseMinorUnit(formData.get("newMinorUnit")),
+          isBase: false
+        }
+      : null;
+    // Adding only: an existing currency is never redefined here (its minor unit
+    // gives meaning to every stored amount in that currency).
+    if (newCurrency && existingCodes.has(newCurrency.code)) {
+      throw new FormError("currency-exists", newCurrency.code);
     }
 
-    setBaseCurrency(requiredString(formData.get("baseCurrency"), "Base currency"));
+    const baseCurrency = requiredString(formData.get("baseCurrency"), "Base currency");
+    if (!existingCodes.has(baseCurrency) && baseCurrency !== newCurrency?.code) {
+      throw new FormError("unknown-currency", baseCurrency);
+    }
+
+    if (newCurrency) {
+      saveCurrency(newCurrency);
+    }
+
+    setBaseCurrency(baseCurrency);
     revalidatePath("/");
     revalidatePath("/setup");
   } catch (error) {
-    redirectWithError("/setup", error);
+    redirectWithError("/setup", currencySettingsError(error));
   }
 
   redirect("/setup");
@@ -408,6 +425,13 @@ const CURRENCY_CODE = /^[A-Z]{3}$/;
 const MINOR_UNIT = /^[0-6]$/;
 const MAX_CURRENCY_NAME_LENGTH = 64;
 const MAX_CURRENCY_SYMBOL_LENGTH = 8;
+
+// Repository guards (a concurrent change between validation and write) map to the same fixed codes.
+function currencySettingsError(error: unknown): unknown {
+  if (error instanceof CurrencyPrecisionChangeError) return new FormError("currency-exists");
+  if (error instanceof UnknownCurrencyError) return new FormError("unknown-currency");
+  return error;
+}
 
 function parseCurrencyCode(value: string) {
   const code = value.toUpperCase();

@@ -10,9 +10,10 @@
 // proxy does not pull the SQLite module into its bundle.
 const AUTH_USER_ID = "mdaneri";
 const SIGNATURE_BYTES = 32; // SHA-256 output
-// 32 bytes = 43 base64url characters without padding. The last character
-// carries only 2 data bits, so its low 4 bits must be zero (canonical form);
-// this rejects look-alike encodings of the same bytes.
+// 32 bytes = 256 bits = 43 base64url characters without padding: 42 full
+// characters carry 252 bits and the last one carries the remaining 4 data bits
+// plus 2 padding bits, which must be zero (canonical form: A, E, I, M, …).
+// This rejects look-alike encodings of the same bytes.
 const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

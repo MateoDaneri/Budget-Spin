@@ -27,9 +27,6 @@ export async function runItauIngest(options?: {
   if (!config) {
     throw new Error("IMAP is not configured. Set ITAU_IMAP_HOST, ITAU_IMAP_USER and ITAU_IMAP_PASSWORD.");
   }
-  // Read before any mail is fetched: an invalid value stops the run (fail closed)
-  // instead of importing in a weaker mode than the operator asked for.
-  const senderAuthMode = readSenderAuthMode();
 
   const startedAt = new Date().toISOString();
   const fetcher = options?.fetcher ?? fetchRecentMail;
@@ -39,6 +36,10 @@ export async function runItauIngest(options?: {
   let inserted = 0;
   let skipped = 0;
   try {
+    // Read before any mail is fetched: an invalid value stops the run (fail
+    // closed) instead of importing in a weaker mode than the operator asked for,
+    // and the failure is recorded in ingest_runs like any other failed pass.
+    const senderAuthMode = readSenderAuthMode();
     const minorUnits = new Map(listCurrencies().map((currency) => [currency.code, currency.minorUnit]));
     const senderAuth: SenderAuthOptions = { mode: senderAuthMode, trustedAuthservId: readTrustedAuthservId() };
     const quarantine = await ImapQuarantine.open(cursorKey);

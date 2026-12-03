@@ -992,7 +992,7 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --for
 <tr><th><code>ITAU_IMAP_SENDER_AUTH_MODE</code></th><th>Effect</th></tr>
 <tr><td>unset, blank or <code>observe</code></td><td>as above: verdict recorded and shown, nothing blocked</td></tr>
 <tr><td><code>enforce</code></td><td>every bank notice (purchase, transfer, bill payment, card payment) whose verdict is not <code>pass</code> is quarantined with reason <code>unauthenticated</code> <strong>before</strong> it is parsed or inserted; <code>pass</code> notices import as usual</td></tr>
-<tr><td>anything else (e.g. <code>enforced</code>)</td><td>the pass fails before fetching any mail; the route answers 500 <code>Ingest failed.</code> (fail closed, never a silent fallback to <code>observe</code>)</td></tr>
+<tr><td>anything else (e.g. <code>enforced</code>)</td><td>the pass fails before fetching any mail, records a failed <code>ingest_runs</code> row, and the route answers 500 <code>Ingest failed.</code> (fail closed, never a silent fallback to <code>observe</code>)</td></tr>
 </table>
 <p>Spaces and case are ignored. Only turn it on after the counts above show real bank notices as <code>pass</code> (otherwise every notice is retained):</p>
 <pre><code># .env.production
