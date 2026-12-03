@@ -322,7 +322,9 @@ as purchases. Categories do not cause imports to be counted in budget totals.
 ### Environment variables (names only — values live in the untracked `.env.production`)
 | Variable | Read by | Notes |
 |---|---|---|
-| `INGEST_TOKEN_FILE` | Compose (interpolation) and `install-ingest-token.py` | Host path of the trigger token file mounted into both schedulers; default `./.ingest-token` next to `docker-compose.prod.yml` (git- and docker-ignored). Mode 0600, owner uid 1000. Custom token paths must live outside the repository checkout (the installer refuses non-`.ingest-token` paths inside the checkout) |
+| `INGEST_TOKEN_FILE` | Compose (interpolation) and `install-ingest-token.py` | Host path of the trigger token file mounted into both schedulers; default `./.ingest-token` next to `docker-compose.prod.yml` (git- and docker-ignored). Mode 0600, owner uid 1000. Custom token paths must live outside the repository checkout (the installer refuses non-`.ingest-token` paths inside the checkout). An exported empty `INGEST_TOKEN_FILE=""` while `.env.production` defines a non-empty path is rejected as ambiguous |
+| `BUDGETSPIN_APP_CONTAINER` | `install-ingest-token.py` (optional) | Target app container name; defaults to `budget-spin-app-1` (matching `name: budget-spin` pinned in `docker-compose.prod.yml`) |
+| `BUDGETSPIN_INSTALL_LOCK_FILE` | `install-ingest-token.py` (optional) | Override path for the app-scoped exclusive lock (default `~/.local/share/budgetspin/install-token.lock`, mode `0700` dir / `0600` file, `O_NOFOLLOW`) |
 | `INGEST_TOKEN` | app only (legacy override) | **Do not set.** If present it wins over `/app/data/ingest-token`, so the schedulers (which read the file) get 401; `install-ingest-token.py` refuses to run while it is set. Token format: 32–256 chars of `[A-Za-z0-9_-]`; anything else, or the old example placeholder, makes the routes answer 503 |
 | `INGEST_INTERVAL` | `ingest` scheduler | Seconds between Itaú passes (default 900) |
 | `SPLITWISE_INGEST_INTERVAL` | `splitwise-ingest` scheduler | Seconds between Splitwise syncs (default 3600) |
@@ -352,23 +354,38 @@ python3 scripts/install-ingest-token.py            # once: creates both token fi
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d
 ```
+The production Compose file pins top-level `name: budget-spin`, keeping the app
+container identity `budget-spin-app-1` stable regardless of the deploy checkout
+directory name (overridable in the installer with `BUDGETSPIN_APP_CONTAINER`).
 The installer resolves the host path with precedence `--token-file` >
 `INGEST_TOKEN_FILE` process env > `INGEST_TOKEN_FILE` in `.env.production` >
-`./.ingest-token`, and refuses custom paths inside the repository checkout
-(unless directly at root as `.ingest-token` or `.ingest-token.*`) so a token
-cannot leak into Git or the Docker build context. It serializes concurrent runs
-with an exclusive lock (`<token_dir>/.ingest-token.lock`, mode 0600), stages the
-host file in a mode-0600 sibling temp file before touching the app, sends the
-generated token only over `docker exec -i` stdin (as the app's unprivileged
-user), commits the host file atomically with `os.replace`, and performs a
-best-effort rollback of `/app/data/ingest-token` if the host replace fails. It
-uses only `docker inspect` and `docker exec`, never creates containers or
-networks, and refuses: an existing token without `--replace`, a token directory
-writable by group/others, an existing file with group/other permissions, running
-as a uid other than 1000 or root, and an app with `INGEST_TOKEN` set. The base
-`up -d` (no profile) never needs the token file; a profile started without it
-fails to start (`create_host_path: false`) instead of mounting an empty
-directory.
+`./.ingest-token`; if `INGEST_TOKEN_FILE` is exported empty/whitespace while
+`.env.production` defines a non-empty path, the installer refuses with an
+ambiguity error instead of silently diverging from Compose's
+`${INGEST_TOKEN_FILE:-./.ingest-token}` expansion. It refuses custom paths
+inside the repository checkout (unless directly at root as `.ingest-token` or
+`.ingest-token.*`) so a token cannot leak into Git or the Docker build context.
+It serializes concurrent runs with a single app-scoped private exclusive lock
+(`~/.local/share/budgetspin/install-token.lock`, mode `0700` dir / `0600` file,
+`O_NOFOLLOW`, overridable via `BUDGETSPIN_INSTALL_LOCK_FILE`) so invocations
+targeting different `--token-file` paths still serialize against the same app
+container. It stages the host file in a mode-0600 sibling temp file before
+touching the app, sends the generated token only over `docker exec -i` stdin
+(as the app's unprivileged user), commits the host file atomically with
+`os.replace`, and performs a best-effort rollback of `/app/data/ingest-token`
+if the host replace fails. If the container `docker exec` install itself fails
+or times out, the installer runs a best-effort reconciliation probe (constant-time
+comparison over stdin) checking whether `/app/data/ingest-token` now equals the
+newly generated token: if it does (before host publication), it removes the
+container token in non-replace mode, restores previous bytes if captured, or
+emits an explicit `WARNING` with the exact `python3 scripts/install-ingest-token.py --replace`
+re-run command when previous bytes are unknown or the probe fails. It uses only
+`docker inspect` and `docker exec`, never creates containers or networks, and
+refuses: an existing token without `--replace`, a token directory writable by
+group/others, an existing file with group/other permissions, running as a uid
+other than 1000 or root, and an app with `INGEST_TOKEN` set. The base `up -d`
+(no profile) never needs the token file; a profile started without it fails to
+start (`create_host_path: false`) instead of mounting an empty directory.
 
 **Rotate:** `python3 scripts/install-ingest-token.py --replace`, then
 `docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest --profile splitwise-ingest up -d --force-recreate ingest splitwise-ingest`.
@@ -384,8 +401,9 @@ docker network disconnect budgetspin-ingest-internal budget-spin-app-1
 docker network rm budgetspin-ingest-internal
 python3 scripts/install-ingest-token.py --replace   # new token for app + host file
 ```
-Then start the profiles as above. The old host token under the operator's
-`~/.local/share/budgetspin/` is no longer used; delete it deliberately. Also
+Then start the profiles as above. The old host token file under the operator's
+`~/.local/share/budgetspin/` is no longer used; delete it deliberately (leave
+`install-token.lock`, which the installer uses as its app-scoped lock). Also
 remove any `INGEST_TOKEN` line from `.env.production` and recreate the app.
 
 ### Trigger a run by hand
@@ -527,7 +545,7 @@ anything that can reach the app. Rotate the token (`--replace`) or remove
 ## Troubleshooting
 ```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml config   # rendered config
-docker inspect budgetspin-app-1 --format '{{json .Config.Labels}}'            # Traefik labels
+docker inspect budget-spin-app-1 --format '{{json .Config.Labels}}'           # Traefik labels
 # hit the app from inside the container namespace:
 docker compose --env-file .env.production -f docker-compose.prod.yml exec app \
   node -e "fetch('http://127.0.0.1:3000/login').then(r => { console.log(r.status); process.exit(r.status < 500 ? 0 : 1); }).catch(e => { console.error(e); process.exit(1); })"

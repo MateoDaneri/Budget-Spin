@@ -185,22 +185,30 @@ is no suggestion queue. The owner changes it on `/transactions` or `/splitwise`.
 
 ### Activation
 One path (MEJ-005, on branch `neon/feat-unify-schedulers`, not yet deployed):
-the Compose profiles `ingest` / `splitwise-ingest`. Both sidecars run as uid
-1000 with a read-only filesystem, no capabilities, `no-new-privileges`, a PID
-limit, the digest-pinned curl image and only the internal `ingest-internal`
+the Compose profiles `ingest` / `splitwise-ingest` in `docker-compose.prod.yml`
+(which pins top-level `name: budget-spin` so the app container stays
+`budget-spin-app-1` regardless of checkout directory name). Both sidecars run as
+uid 1000 with a read-only filesystem, no capabilities, `no-new-privileges`, a
+PID limit, the digest-pinned curl image and only the internal `ingest-internal`
 network (`internal: true`, isolating schedulers from external egress and the
 `proxy` network; internal peers on `ingest-internal` can reach each other);
 they never mount the data volume or receive provider credentials. The trigger
 token is a private host file (`${INGEST_TOKEN_FILE:-./.ingest-token}`) mounted
 read-only and passed to curl on stdin; `scripts/install-ingest-token.py`
+defaults to `budget-spin-app-1` (overridable via `BUDGETSPIN_APP_CONTAINER`),
 resolves the host path (`--token-file` > `INGEST_TOKEN_FILE` env >
-`.env.production` > `./.ingest-token`), refuses custom paths inside the
-repository checkout, serializes runs with an exclusive lock
-(`.ingest-token.lock`), stages the host file before updating
-`/app/data/ingest-token`, and performs a best-effort rollback of the app token
-if the final atomic replace fails. The retired `scripts/activate-sync.py`
-containers must be removed before the profiles are started (migration in
-`RUNBOOK`).
+`.env.production` > `./.ingest-token`, rejecting an exported empty
+`INGEST_TOKEN_FILE=""` when `.env.production` sets a non-empty path), refuses
+custom paths inside the repository checkout, serializes runs with a single
+app-scoped private exclusive lock
+(`~/.local/share/budgetspin/install-token.lock`, mode `0700` dir / `0600` file,
+`O_NOFOLLOW`, overridable via `BUDGETSPIN_INSTALL_LOCK_FILE`), stages the host
+file before updating `/app/data/ingest-token`, reconciles ambiguous/interrupted
+container `docker exec` installs (removing a newly staged token in non-replace
+mode or printing an explicit `--replace` recovery command when previous bytes
+are unknown), and performs a best-effort rollback of the app token if the final
+atomic replace fails. The retired `scripts/activate-sync.py` containers must be
+removed before the profiles are started (migration in `RUNBOOK`).
 
 ### Trust boundary — bank e-mails: sender authentication recorded, not enforced
 A notice is accepted as a bank notice when its single `From` address is in the

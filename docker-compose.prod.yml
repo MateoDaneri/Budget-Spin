@@ -1,3 +1,5 @@
+name: budget-spin
+
 services:
   app:
     build: .
