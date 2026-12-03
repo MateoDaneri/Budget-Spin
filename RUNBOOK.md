@@ -166,12 +166,12 @@ and [Gmail IMAP settings](https://support.google.com/mail/answer/7126229).
 Prefer a dedicated mailbox: read-only IMAP mode does not restrict the authority
 of a stolen credential. Never put the password in a command, chat or tracked file.
 
-Set `ITAU_IMAP_HOST`, `ITAU_IMAP_PORT`, `ITAU_IMAP_USER`,
-`ITAU_IMAP_PASSWORD` and a distinct random `INGEST_TOKEN` in the protected,
-untracked `.env.production`; the default mailbox is `INBOX`. Compose must read
-that same file for interpolation so the scheduler and app receive the same token.
-An exported `INGEST_TOKEN` in the shell takes precedence for interpolation; unset
-it if it differs from the value in `.env.production`:
+Set `ITAU_IMAP_HOST`, `ITAU_IMAP_PORT`, `ITAU_IMAP_USER` and
+`ITAU_IMAP_PASSWORD` in the protected, untracked `.env.production` (or stage the
+private IMAP file, below); the default mailbox is `INBOX`. The trigger token is
+**not** a variable: stage it once with `python3 scripts/install-ingest-token.py`
+(see [Scheduler activation](#scheduler-activation-single-path)), then start the
+profile:
 
 ```sh
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
@@ -180,7 +180,8 @@ docker compose --env-file .env.production -f docker-compose.prod.yml --profile i
 docker compose --env-file .env.production -f docker-compose.prod.yml stop ingest
 ```
 
-The scheduler receives only `INGEST_TOKEN` and `INGEST_INTERVAL`, and uses a
+The scheduler receives only `INGEST_INTERVAL` and the read-only token file, runs
+hardened (non-root, read-only filesystem, no capabilities, PID limit) and uses a
 dedicated internal network to reach the app over HTTP. This is not encryption
 between containers; trusted Docker host and network access are required. The
 endpoint remains reachable wherever the app is reachable and the token grants
@@ -222,13 +223,13 @@ automatically; remove them deliberately, keeping backups in mind.
 
 The scheduler image is pinned by digest in Compose. Review and verify a new
 digest when updating it. Avoid `compose config`
-output where other people or logs can see it because interpolation reveals secrets.
+output where other people or logs can see it: it expands the app's `env_file`, which holds secrets.
 
 ### Splitwise synchronization and imported categories
 
 The optional `splitwise-ingest` Compose profile triggers a separate authenticated
-endpoint every 3600 seconds by default (`SPLITWISE_INGEST_INTERVAL`); it requires
-the same dedicated `INGEST_TOKEN` configured in the app. It is disabled until
+endpoint every 3600 seconds by default (`SPLITWISE_INGEST_INTERVAL`); it uses
+the same trigger token file as the `ingest` profile. It is disabled until
 explicitly started. Install the key at `/app/data/splitwise-api-key`. The file must be owner-only. Install the personal API key over a private stdin
 stream, for example from the computer that holds the file, with Docker access on
 the server:
@@ -243,16 +244,11 @@ using the verified production image before starting either scheduler; do not
 rebuild an older checkout during activation. Protect the data volume and any
 backups containing provider files. Rotate credentials explicitly when needed.
 
-On an installation using `scripts/activate-sync.py`, the Itaú check accepts the
-private IMAP file `/app/data/imap-credentials.json` or, if it is absent,
-`ITAU_IMAP_USER` / `ITAU_IMAP_PASSWORD` in the app; Splitwise uses
-`/app/data/splitwise-api-key`. After installing a credential, run
-`python3 scripts/activate-sync.py itau --check` or `python3 scripts/activate-sync.py splitwise --check`
-on the Docker host. To start it, repeat without `--check` with Docker access. It creates an
-owner-only trigger token, attaches the app to a dedicated internal network,
-and starts the selected pinned scheduler container. Its first check begins immediately.
-The token is mounted read-only into the schedulers, without provider credentials.
-The script refuses existing scheduler names and does not replace containers.
+Before starting either profile, the provider credential must be in place: for
+Itaú the private IMAP file `/app/data/imap-credentials.json` or, if it is absent,
+`ITAU_IMAP_USER` / `ITAU_IMAP_PASSWORD` in the app; for Splitwise
+`/app/data/splitwise-api-key`. The sidecars never receive provider credentials.
+Activation is in [Scheduler activation](#scheduler-activation-single-path).
 
 Splitwise records are stored separately by account and expense ID and are not
 added to budget totals. The dashboard's observed-spending view can pair them
@@ -326,7 +322,10 @@ as purchases. Categories do not cause imports to be counted in budget totals.
 ### Environment variables (names only — values live in the untracked `.env.production`)
 | Variable | Read by | Notes |
 |---|---|---|
-| `INGEST_TOKEN` | app + Compose schedulers | Bearer for both trigger routes. 32–256 chars of `[A-Za-z0-9_-]`; anything else, or the old example placeholder, makes the routes answer 503. If unset, the app reads `/app/data/ingest-token` (must be a mode-0600 file). Separate from `BUDGETSPIN_AUTH_SECRET` |
+| `INGEST_TOKEN_FILE` | Compose (interpolation) and `install-ingest-token.py` | Host path of the trigger token file mounted into both schedulers; default `./.ingest-token` next to `docker-compose.prod.yml` (git- and docker-ignored). Mode 0600, owner uid 1000. Custom token paths must live outside the repository checkout (the installer refuses non-`.ingest-token` paths inside the checkout). An exported empty `INGEST_TOKEN_FILE=""` while `.env.production` defines a non-empty path is rejected as ambiguous |
+| `BUDGETSPIN_APP_CONTAINER` | `install-ingest-token.py` (optional) | Target app container name; defaults to `budget-spin-app-1` (matching `name: budget-spin` pinned in `docker-compose.prod.yml`) |
+| `BUDGETSPIN_INSTALL_LOCK_FILE` | `install-ingest-token.py` (optional) | Override path for the app-scoped exclusive lock (default `~/.local/share/budgetspin/install-token.lock`, mode `0700` dir / `0600` file, `O_NOFOLLOW`) |
+| `INGEST_TOKEN` | app only (legacy override) | **Do not set.** If present it wins over `/app/data/ingest-token`, so the schedulers (which read the file) get 401; `install-ingest-token.py` refuses to run while it is set. Token format: 32–256 chars of `[A-Za-z0-9_-]`; anything else, or the old example placeholder, makes the routes answer 503 |
 | `INGEST_INTERVAL` | `ingest` scheduler | Seconds between Itaú passes (default 900) |
 | `SPLITWISE_INGEST_INTERVAL` | `splitwise-ingest` scheduler | Seconds between Splitwise syncs (default 3600) |
 | `ITAU_IMAP_HOST`, `ITAU_IMAP_PORT`, `ITAU_IMAP_USER`, `ITAU_IMAP_PASSWORD`, `ITAU_IMAP_MAILBOX` | app (IMAP) | Port defaults to 993, mailbox to `INBOX` |
@@ -336,36 +335,87 @@ as purchases. Categories do not cause imports to be counted in budget totals.
 | `ITAU_IMAP_SENDER_AUTH_MODE` | app (IMAP) | Optional. `observe` (default when unset or blank) or `enforce` (quarantine notices whose verdict is not `pass`); any other value makes the pass fail. See [Sender authentication](#sender-authentication-observation-mode-mej-002) |
 | `SPLITWISE_API_KEY` | app (Splitwise) | Read by the code but **not listed** in `.env.production.example`. Preferred: the private file `/app/data/splitwise-api-key` |
 
-### Two activation paths — pick one
-| | Compose profiles | `scripts/activate-sync.py` |
-|---|---|---|
-| Schedulers | `ingest`, `splitwise-ingest` services | `budgetspin-gmail-scheduler` (Itaú over IMAP; historical name), `budgetspin-splitwise-scheduler` containers (`docker run`, outside Compose) |
-| Token | `INGEST_TOKEN` in `.env.production` | generated file on the host, installed as `/app/data/ingest-token`, mounted read-only into the scheduler |
-| Visible in `docker compose ps` | yes | no |
+### Scheduler activation (single path)
+One way to run the schedulers: the Compose profiles `ingest` (Itaú,
+`/api/ingest/itau`) and `splitwise-ingest` (`/api/ingest/splitwise`). Both
+sidecars share the same hardening and the same token file:
 
-They are **mutually exclusive**: the script stops if the app already has
-`INGEST_TOKEN` (or a Splitwise key override) in its environment, and the app prefers
-`INGEST_TOKEN` over the token file, so adding the variable later makes the
-script's schedulers get 401. Running both would also trigger the same route
-twice (the second call gets 409). The script's `itau` scheduler (container
-`budgetspin-gmail-scheduler`, a name kept from before the Gmail API path was
-removed) calls `/api/ingest/itau`, which reads the mailbox over IMAP. Unifying
-the paths is MEJ-005.
+| | Value |
+|---|---|
+| Image | `curlimages/curl:8.11.1`, pinned by digest |
+| Runtime | `user: "1000:1000"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `pids_limit: 64` |
+| Network | only `ingest-internal` (`internal: true`, isolates schedulers from external egress and the `proxy` network; internal peers on `ingest-internal` can reach each other) |
+| Volumes | only the token file, read-only at `/run/ingest-token`; never the data volume |
+| Token | host file `${INGEST_TOKEN_FILE:-./.ingest-token}` (mode 0600, uid 1000) + the same value in `/app/data/ingest-token` for the app; never an environment variable, so `docker inspect` does not show it |
+| Visible in `docker compose ps` | yes |
+
+On the Docker host, from the deploy checkout, with the app running:
+```sh
+python3 scripts/install-ingest-token.py            # once: creates both token files (0600)
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d
+```
+The production Compose file pins top-level `name: budget-spin`, keeping the app
+container identity `budget-spin-app-1` stable regardless of the deploy checkout
+directory name (overridable in the installer with `BUDGETSPIN_APP_CONTAINER`).
+The installer resolves the host path with precedence `--token-file` >
+`INGEST_TOKEN_FILE` process env > `INGEST_TOKEN_FILE` in `.env.production` >
+`./.ingest-token`; if `INGEST_TOKEN_FILE` is exported empty/whitespace while
+`.env.production` defines a non-empty path, the installer refuses with an
+ambiguity error instead of silently diverging from Compose's
+`${INGEST_TOKEN_FILE:-./.ingest-token}` expansion. It refuses custom paths
+inside the repository checkout (unless directly at root as `.ingest-token` or
+`.ingest-token.*`) so a token cannot leak into Git or the Docker build context.
+It serializes concurrent runs with a single app-scoped private exclusive lock
+(`~/.local/share/budgetspin/install-token.lock`, mode `0700` dir / `0600` file,
+`O_NOFOLLOW`, overridable via `BUDGETSPIN_INSTALL_LOCK_FILE`) so invocations
+targeting different `--token-file` paths still serialize against the same app
+container. It stages the host file in a mode-0600 sibling temp file before
+touching the app, sends the generated token only over `docker exec -i` stdin
+(as the app's unprivileged user), commits the host file atomically with
+`os.replace`, and performs a best-effort rollback of `/app/data/ingest-token`
+if the host replace fails. If the container `docker exec` install itself fails
+or times out, the installer runs a best-effort reconciliation probe (constant-time
+comparison over stdin) checking whether `/app/data/ingest-token` now equals the
+newly generated token: if it does (before host publication), it removes the
+container token in non-replace mode, restores previous bytes if captured, or
+emits an explicit `WARNING` with the exact `python3 scripts/install-ingest-token.py --replace`
+re-run command when previous bytes are unknown or the probe fails. It uses only
+`docker inspect` and `docker exec`, never creates containers or networks, and
+refuses: an existing token without `--replace`, a token directory writable by
+group/others, an existing file with group/other permissions, running as a uid
+other than 1000 or root, and an app with `INGEST_TOKEN` set. The base `up -d`
+(no profile) never needs the token file; a profile started without it fails to
+start (`create_host_path: false`) instead of mounting an empty directory.
+
+**Rotate:** `python3 scripts/install-ingest-token.py --replace`, then
+`docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest --profile splitwise-ingest up -d --force-recreate ingest splitwise-ingest`.
+The bind mount follows the old file's inode, so running sidecars keep the old
+token (401) until recreated.
+
+**Migrating from `scripts/activate-sync.py` (retired, MEJ-005).** Those
+schedulers ran outside Compose; remove them before starting the profiles, or
+both would trigger the same routes (the second call gets 409):
+```sh
+docker rm -f budgetspin-gmail-scheduler budgetspin-splitwise-scheduler
+docker network disconnect budgetspin-ingest-internal budget-spin-app-1
+docker network rm budgetspin-ingest-internal
+python3 scripts/install-ingest-token.py --replace   # new token for app + host file
+```
+Then start the profiles as above. The old host token file under the operator's
+`~/.local/share/budgetspin/` is no longer used; delete it deliberately (leave
+`install-token.lock`, which the installer uses as its app-scoped lock). Also
+remove any `INGEST_TOKEN` line from `.env.production` and recreate the app.
 
 ### Trigger a run by hand
-Same curl form as the scheduler: the header goes to curl as config on stdin so
-the token is never in a process argument. Single quotes keep `$INGEST_TOKEN`
-unexpanded on the host; it is read from the scheduler container's environment.
+Same curl form as the scheduler: the token file is read inside the container and
+reaches curl as config on stdin, never as a process argument. Single quotes keep
+the command unexpanded on the host.
 ```sh
-# Compose path (scheduler running)
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest exec ingest \
-  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$INGEST_TOKEN" | curl -K - -fsS -X POST --connect-timeout 10 http://app:3000/api/ingest/itau'
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest exec splitwise-ingest \
-  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$INGEST_TOKEN" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/splitwise'
-
-# Script path: the token is the mounted file
-docker exec budgetspin-gmail-scheduler \
   sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /run/ingest-token)" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/itau'
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest exec splitwise-ingest \
+  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /run/ingest-token)" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/splitwise'
 ```
 An Itaú pass answers `{"ok":true,"messagesSeen":…,"inserted":…,"skipped":…}`;
 Splitwise answers `{"ok":true}`.
@@ -499,27 +549,20 @@ ignored, never quarantined.
 
 ### Enable / disable the schedulers
 ```sh
-# Compose path
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml stop ingest splitwise-ingest
 docker compose --env-file .env.production -f docker-compose.prod.yml rm -f ingest splitwise-ingest
-
-# Script path (on the Docker host)
-python3 scripts/activate-sync.py itau --check         # preflight only, starts nothing
-python3 scripts/activate-sync.py itau                 # starts budgetspin-gmail-scheduler (historical name); first trigger is immediate
-python3 scripts/activate-sync.py splitwise
-docker stop budgetspin-gmail-scheduler budgetspin-splitwise-scheduler
-docker rm budgetspin-gmail-scheduler budgetspin-splitwise-scheduler
 ```
 Stopping a scheduler does not revoke the token: the routes still accept it from
-anything that can reach the app. Remove or rotate the token to fully disable.
+anything that can reach the app. Rotate the token (`--replace`) or remove
+`/app/data/ingest-token` to fully disable.
 
 ### When a run fails
 | Trigger answer | Meaning | Check |
 |---|---|---|
-| 503 `Ingest is not configured.` | no usable token in the app | `INGEST_TOKEN` set and valid (format, not the placeholder); or `/app/data/ingest-token` exists, is a regular file, mode 0600 |
-| 401 `Unauthorized.` | scheduler token ≠ app token | a shell-exported `INGEST_TOKEN` overriding Compose interpolation; both activation paths mixed |
+| 503 `Ingest is not configured.` | no usable token in the app | `/app/data/ingest-token` exists, is an owner-only regular file (not a symlink, `mode & 0o077 === 0`, recommended `0600`), at most 512 bytes, valid format; or a stray `INGEST_TOKEN` in the app that is invalid |
+| 401 `Unauthorized.` | scheduler token ≠ app token | `INGEST_TOKEN` set in the app (wins over the file); sidecars not recreated after `--replace`; `INGEST_TOKEN_FILE` pointing at another file |
 | 409 `Ingest already running.` | a pass is still running in that process | wait; do not run several app replicas |
 | 500 `Ingest failed.` | the pass threw | latest `ingest_runs` row: `IMAP synchronization failed.` → credential, connection or provider; also cursor errors and a full quarantine. **No new row** → it failed before the pass: IMAP not configured, or an IMAP credential file that is not private or not valid. The route does not log the exception |
 | 500 on Splitwise | sync threw | `/splitwise` banner (not configured / rejected credential / rate limited / unavailable); key file private; a changed Splitwise account is refused and the existing imports are kept; app log `[splitwise-sync] … pass stopped (time-budget)` → provider slow or throttled, retried next run with the same window; `(page-cap)` → more than 20,000 expenses in one window, the cap needs raising. Nothing is saved and the watermark does not move on any failure |
@@ -529,7 +572,7 @@ anything that can reach the app. Remove or rotate the token to fully disable.
 ## Troubleshooting
 ```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml config   # rendered config
-docker inspect budgetspin-app-1 --format '{{json .Config.Labels}}'            # Traefik labels
+docker inspect budget-spin-app-1 --format '{{json .Config.Labels}}'           # Traefik labels
 # hit the app from inside the container namespace:
 docker compose --env-file .env.production -f docker-compose.prod.yml exec app \
   node -e "fetch('http://127.0.0.1:3000/login').then(r => { console.log(r.status); process.exit(r.status < 500 ? 0 : 1); }).catch(e => { console.error(e); process.exit(1); })"
