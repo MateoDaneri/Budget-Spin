@@ -131,7 +131,7 @@ imported but only purchases enter the calculation.
 | `src/ingest/imap.ts`, `imap-quarantine.ts` | Read-only IMAP by UID window (500 UIDs, 1 MiB per message, up to 10 windows per pass); cursor = `UIDVALIDITY` + last UID in `ingest_cursors`; private JSON quarantine (UID + reason, max 1000) |
 | `src/ingest/itau-parser.ts`, `itau-transfer.ts` | Pure parsers. Candidate = sender address in the bank's domain + subject pattern. Defines the fixed quarantine reasons |
 | `src/ingest/sender-auth.ts` | Pure parser of `Authentication-Results` (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict `pass` / `fail` / `none`; trusted authserv-id from `ITAU_IMAP_AUTHSERV_ID`. Observation only (MEJ-002) |
-| `src/ingest/trigger-token.ts` | Bearer token for the trigger routes, from the private file `/app/data/ingest-token` (opened without following symlinks, must be a mode-0600 regular file); `INGEST_TOKEN` still wins as a legacy override and must not be set; invalid or placeholder value → routes answer 503 |
+| `src/ingest/trigger-token.ts` | Bearer token for the trigger routes, from the private file `/app/data/ingest-token` (opened with `O_NOFOLLOW \| O_NONBLOCK`, must be an owner-only regular file — `mode & 0o077 === 0`, recommended `0600` — with a bounded read up to 512 bytes); `INGEST_TOKEN` still wins as a legacy override and must not be set; invalid, oversized, or placeholder value → routes answer 503 |
 | `src/splitwise/*` | Client (pagination with a time budget and page cap, no item ceiling), credential (env or private file), snapshot store, activity/balance store, `syncSplitwise()` (chooses a full or incremental pass; details in `RUNBOOK`) |
 | `src/finance/actual-spending.ts`, `src/actions/reconciliation.ts` | Observed spending and pair rejection (see `FINANCIAL-RULES`) |
 | `app/api/ingest/itau`, `app/api/ingest/splitwise` | POST trigger routes: 503 not configured, 401 bad token (constant-time compare), 409 already running (per process), 500 generic failure |
@@ -188,12 +188,19 @@ One path (MEJ-005, on branch `neon/feat-unify-schedulers`, not yet deployed):
 the Compose profiles `ingest` / `splitwise-ingest`. Both sidecars run as uid
 1000 with a read-only filesystem, no capabilities, `no-new-privileges`, a PID
 limit, the digest-pinned curl image and only the internal `ingest-internal`
-network; they never mount the data volume or receive provider credentials. The
-trigger token is a private host file (`${INGEST_TOKEN_FILE:-./.ingest-token}`)
-mounted read-only and passed to curl on stdin; `scripts/install-ingest-token.py`
-stages the same value as `/app/data/ingest-token` for the app. The retired
-`scripts/activate-sync.py` containers must be removed before the profiles are
-started (migration in `RUNBOOK`).
+network (`internal: true`, isolating schedulers from external egress and the
+`proxy` network; internal peers on `ingest-internal` can reach each other);
+they never mount the data volume or receive provider credentials. The trigger
+token is a private host file (`${INGEST_TOKEN_FILE:-./.ingest-token}`) mounted
+read-only and passed to curl on stdin; `scripts/install-ingest-token.py`
+resolves the host path (`--token-file` > `INGEST_TOKEN_FILE` env >
+`.env.production` > `./.ingest-token`), refuses custom paths inside the
+repository checkout, serializes runs with an exclusive lock
+(`.ingest-token.lock`), stages the host file before updating
+`/app/data/ingest-token`, and performs a best-effort rollback of the app token
+if the final atomic replace fails. The retired `scripts/activate-sync.py`
+containers must be removed before the profiles are started (migration in
+`RUNBOOK`).
 
 ### Trust boundary — bank e-mails: sender authentication recorded, not enforced
 A notice is accepted as a bank notice when its single `From` address is in the

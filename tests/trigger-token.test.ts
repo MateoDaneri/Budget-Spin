@@ -4,7 +4,7 @@ import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isValidTriggerToken, triggerToken } from "@/src/ingest/trigger-token";
+import { isValidTriggerToken, MAX_TOKEN_FILE_BYTES, triggerToken } from "@/src/ingest/trigger-token";
 
 // Synthetic values only; never a real credential.
 const TOKEN = "Synthetic_Token-0123456789abcdefghijklmnop";
@@ -56,6 +56,14 @@ describe("trigger token from the private file", () => {
 
   it("fails closed on a malformed file token", async () => {
     await writeToken("replace-with-a-long-random-token");
+    await expect(triggerToken(file)).rejects.toThrow("Invalid trigger credential.");
+  });
+
+  it("fails closed on an oversized token file (> MAX_TOKEN_FILE_BYTES)", async () => {
+    // Valid token padded with trailing whitespace past the 512-byte bound.
+    const oversized = `${TOKEN}${" ".repeat(MAX_TOKEN_FILE_BYTES)}`;
+    expect(Buffer.byteLength(oversized, "utf8")).toBeGreaterThan(MAX_TOKEN_FILE_BYTES);
+    await writeToken(oversized);
     await expect(triggerToken(file)).rejects.toThrow("Invalid trigger credential.");
   });
 

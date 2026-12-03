@@ -140,7 +140,8 @@ volumes:
     name: budgetspin-prod-data
 
 networks:
-  # No route outside Docker: the sidecars can reach only the app.
+  # No route outside Docker (internal: true); isolates schedulers from external
+  # egress and the proxy network (internal peers on ingest-internal can reach each other).
   ingest-internal:
     internal: true
   proxy:

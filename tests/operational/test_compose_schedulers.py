@@ -2,7 +2,11 @@
 
 Stdlib only. The Compose checks read the YAML as text (no parser in stdlib);
 when `docker compose` is available they also check the resolved config.
+Run directly with `python3 -m unittest discover -s tests/operational -v`
+(`.github/workflows/ci.yml` runs only the JS/TS suite via `npm test`).
 """
+import base64
+import fcntl
 import importlib.util
 import json
 import os
@@ -78,6 +82,17 @@ class ComposeSchedulerText(unittest.TestCase):
     def test_retired_activation_script_is_gone(self):
         self.assertFalse((ROOT / "scripts" / "activate-sync.py").exists())
 
+    def test_ignore_files_cover_default_token_and_siblings(self):
+        for filename in (".gitignore", ".dockerignore"):
+            lines = {line.strip() for line in (ROOT / filename).read_text().splitlines()}
+            with self.subTest(filename):
+                self.assertIn(".ingest-token", lines)
+                self.assertIn(".ingest-token.*", lines)
+
+    def test_ci_workflow_exists_and_runs_npm_test(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("run: npm test", ci)
+
 
 @unittest.skipUnless(shutil.which("docker") and subprocess.run(
     ["docker", "compose", "version"], capture_output=True).returncode == 0, "docker compose not available")
@@ -120,14 +135,14 @@ class ComposeResolvedConfig(unittest.TestCase):
 class InstallerTests(unittest.TestCase):
     APP_OK = {"State": {"Running": True}, "Config": {"Env": ["NODE_ENV=production"]}}
 
-    def run_main(self, directory, argv, app=None, exec_rc=0):
+    def run_main(self, directory, argv, app=None, exec_rc=0, exec_stdout=b""):
         calls = []
 
         def fake(args, input=None, **kwargs):
             calls.append((args, input, kwargs))
             if args[1] == "inspect":
                 return subprocess.CompletedProcess(args, 0, json.dumps([app or self.APP_OK]).encode())
-            return subprocess.CompletedProcess(args, exec_rc, b"")
+            return subprocess.CompletedProcess(args, exec_rc, exec_stdout)
 
         target = Path(directory) / ".ingest-token"
         with patch.object(installer.subprocess, "run", side_effect=fake), \
@@ -150,7 +165,9 @@ class InstallerTests(unittest.TestCase):
         token = target.read_bytes()
         self.assertRegex(token.decode(), r"^[A-Za-z0-9_-]{32,256}$")
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-        self.assertEqual([p.name for p in Path(directory).iterdir()], [".ingest-token"])
+        lock_file = Path(directory) / ".ingest-token.lock"
+        self.assertEqual(lock_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), [".ingest-token", ".ingest-token.lock"])
         self.assertEqual({args[1] for args, _, _ in calls}, {"inspect", "exec"})
         for args, _, kwargs in calls:
             self.assertNotIn(token.decode(), repr(args))
@@ -177,7 +194,7 @@ class InstallerTests(unittest.TestCase):
         _, calls = self.run_main(directory, ["--replace"])
         self.assertNotEqual(target.read_bytes(), b"x" * 40)
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-        self.assertEqual([p.name for p in Path(directory).iterdir()], [".ingest-token"])
+        self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), [".ingest-token", ".ingest-token.lock"])
         self.assertEqual([c for c in calls if c[0][1] == "exec"][0][0][-1], "replace")
 
     def test_refuses_broad_permissions(self):
@@ -197,13 +214,159 @@ class InstallerTests(unittest.TestCase):
         directory = self.private_dir()
         with self.assertRaisesRegex(RuntimeError, "INGEST_TOKEN"):
             self.run_main(directory, [], app=app)
-        self.assertEqual(list(Path(directory).iterdir()), [])
+        self.assertFalse((Path(directory) / ".ingest-token").exists())
+        self.assertEqual([p.name for p in Path(directory).iterdir() if p.name.endswith(".tmp")], [])
 
     def test_app_failure_leaves_host_untouched(self):
         directory = self.private_dir()
         with self.assertRaisesRegex(RuntimeError, "Could not stage"):
             self.run_main(directory, [], exec_rc=1)
-        self.assertEqual(list(Path(directory).iterdir()), [])
+        self.assertFalse((Path(directory) / ".ingest-token").exists())
+        self.assertEqual([p.name for p in Path(directory).iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_host_staging_runs_before_app_mutation(self):
+        directory = self.private_dir()
+        calls = []
+
+        def fake(args, input=None, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, json.dumps([self.APP_OK]).encode())
+
+        target = Path(directory) / ".ingest-token"
+        with patch.object(installer.subprocess, "run", side_effect=fake), \
+                patch.object(installer, "SCHEDULER_UID", os.geteuid()), \
+                patch.object(installer, "SCHEDULER_GID", os.getegid()), \
+                patch.object(installer, "stage_host", side_effect=PermissionError("read-only dir")):
+            with self.assertRaises(PermissionError):
+                installer.main(["--token-file", str(target)])
+        self.assertEqual([args[1] for args in calls], ["inspect"])
+
+    def test_exclusive_lock_is_held_during_install(self):
+        directory = self.private_dir()
+        lock_file = Path(directory) / ".ingest-token.lock"
+        lock_blocked = []
+
+        def fake(args, input=None, **kwargs):
+            if args[1] == "exec":
+                fd = os.open(lock_file, os.O_RDWR)
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        lock_blocked.append(False)
+                    except BlockingIOError:
+                        lock_blocked.append(True)
+                finally:
+                    os.close(fd)
+                return subprocess.CompletedProcess(args, 0, b'{"existed":false}')
+            return subprocess.CompletedProcess(args, 0, json.dumps([self.APP_OK]).encode())
+
+        target = Path(directory) / ".ingest-token"
+        with patch.object(installer.subprocess, "run", side_effect=fake), \
+                patch.object(installer, "SCHEDULER_UID", os.geteuid()), \
+                patch.object(installer, "SCHEDULER_GID", os.getegid()):
+            installer.main(["--token-file", str(target)])
+        self.assertEqual(lock_blocked, [True])
+
+    def test_rollback_removes_app_token_when_host_replace_fails_on_install(self):
+        directory = self.private_dir()
+        calls = []
+
+        def fake(args, input=None, **kwargs):
+            calls.append((args, input, kwargs))
+            if args[1] == "inspect":
+                return subprocess.CompletedProcess(args, 0, json.dumps([self.APP_OK]).encode())
+            return subprocess.CompletedProcess(args, 0, b'{"existed":false}')
+
+        target = Path(directory) / ".ingest-token"
+        with patch.object(installer.subprocess, "run", side_effect=fake), \
+                patch.object(installer, "SCHEDULER_UID", os.geteuid()), \
+                patch.object(installer, "SCHEDULER_GID", os.getegid()), \
+                patch.object(installer.os, "replace", side_effect=OSError("simulated replace failure")):
+            with self.assertRaisesRegex(RuntimeError, "app token rolled back"):
+                installer.main(["--token-file", str(target)])
+        exec_calls = [c for c in calls if c[0][1] == "exec"]
+        self.assertEqual(len(exec_calls), 2)
+        self.assertEqual(exec_calls[0][0][-1], "install")
+        self.assertEqual(exec_calls[1][0][-1], "remove")
+        self.assertFalse(target.exists())
+        self.assertEqual([p.name for p in Path(directory).iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_rollback_restores_previous_app_token_when_host_replace_fails_on_replace(self):
+        directory = self.private_dir()
+        target = Path(directory) / ".ingest-token"
+        previous_token = b"Previous_Synthetic_Token-0123456789abcdef"
+        target.write_bytes(previous_token)
+        target.chmod(0o600)
+        calls = []
+        replace_stdout = json.dumps({
+            "existed": True,
+            "data": base64.b64encode(previous_token).decode("ascii"),
+        }).encode("utf-8")
+
+        def fake(args, input=None, **kwargs):
+            calls.append((args, input, kwargs))
+            if args[1] == "inspect":
+                return subprocess.CompletedProcess(args, 0, json.dumps([self.APP_OK]).encode())
+            if args[-1] == "replace":
+                return subprocess.CompletedProcess(args, 0, replace_stdout)
+            return subprocess.CompletedProcess(args, 0, b"")
+
+        with patch.object(installer.subprocess, "run", side_effect=fake), \
+                patch.object(installer, "SCHEDULER_UID", os.geteuid()), \
+                patch.object(installer, "SCHEDULER_GID", os.getegid()), \
+                patch.object(installer.os, "replace", side_effect=OSError("simulated replace failure")):
+            with self.assertRaisesRegex(RuntimeError, "app token rolled back"):
+                installer.main(["--replace", "--token-file", str(target)])
+        exec_calls = [c for c in calls if c[0][1] == "exec"]
+        self.assertEqual(len(exec_calls), 2)
+        self.assertEqual(exec_calls[0][0][-1], "replace")
+        self.assertEqual(exec_calls[1][0][-1], "restore")
+        self.assertEqual(exec_calls[1][1], previous_token)
+        self.assertNotIn(previous_token.decode(), repr(exec_calls[1][0]))
+        self.assertEqual(target.read_bytes(), previous_token)
+        self.assertEqual([p.name for p in Path(directory).iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_token_path_precedence_with_env_production(self):
+        fake_root = Path(self.private_dir())
+        env_file = fake_root / ".env.production"
+        with patch.object(installer, "ROOT", fake_root), patch.dict(os.environ):
+            os.environ.pop("INGEST_TOKEN_FILE", None)
+            # Default when .env.production is absent.
+            self.assertEqual(installer.token_path(None), fake_root / ".ingest-token")
+            # .env.production sets an absolute custom path (with inline comment).
+            env_file.write_text("# comment\nINGEST_TOKEN_FILE=/var/lib/budgetspin/token # inline\n")
+            self.assertEqual(installer.token_path(None), Path("/var/lib/budgetspin/token"))
+            # Quoted relative path + export prefix resolves against ROOT.
+            env_file.write_text('export INGEST_TOKEN_FILE="./.ingest-token.alt"\n')
+            self.assertEqual(installer.token_path(None), fake_root / ".ingest-token.alt")
+            # Empty value in .env.production falls back to default.
+            env_file.write_text("INGEST_TOKEN_FILE=\n")
+            self.assertEqual(installer.token_path(None), fake_root / ".ingest-token")
+            # Process env overrides .env.production.
+            env_file.write_text("INGEST_TOKEN_FILE=/from/dotenv\n")
+            os.environ["INGEST_TOKEN_FILE"] = "/from/process-env"
+            self.assertEqual(installer.token_path(None), Path("/from/process-env"))
+            # CLI --token-file overrides both process env and .env.production.
+            self.assertEqual(installer.token_path("/from/cli"), Path("/from/cli"))
+
+    def test_refuses_custom_token_path_inside_checkout(self):
+        fake_root = Path(self.private_dir())
+        outside_dir = Path(self.private_dir())
+        with patch.object(installer, "ROOT", fake_root):
+            # Allowed: root .ingest-token, root .ingest-token.<suffix>, and path outside checkout.
+            installer.check_checkout_path(fake_root / ".ingest-token")
+            installer.check_checkout_path(fake_root / ".ingest-token.staging")
+            installer.check_checkout_path(outside_dir / "custom-token")
+            # Refused: arbitrary filename inside checkout, subdirectory inside checkout, lock file.
+            for bad in (
+                fake_root / "my-custom-token",
+                fake_root / "secrets" / ".ingest-token",
+                fake_root / ".ingest-token.lock",
+                fake_root / ".ingest-token.abc.tmp",
+            ):
+                with self.subTest(bad=str(bad)):
+                    with self.assertRaisesRegex(RuntimeError, "outside the repository checkout"):
+                        installer.check_checkout_path(bad)
 
     def test_docker_wrapper_refuses_creating_anything(self):
         for verb in ("run", "network", "create", "compose", "rm"):
@@ -213,11 +376,12 @@ class InstallerTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node not available")
 class InstallerInContainerScript(unittest.TestCase):
-    """Run the in-app Node snippet against a temporary path."""
+    """Run the in-app Node snippets against a temporary path."""
 
-    def script(self, directory):
+    def script(self, directory, template=None):
         target = Path(directory) / "ingest-token"
-        return target, installer.INSTALL.replace("'/app/data/ingest-token'", json.dumps(str(target)))
+        src = template if template is not None else installer.INSTALL
+        return target, src.replace("'/app/data/ingest-token'", json.dumps(str(target)))
 
     def node(self, script, mode, data):
         return subprocess.run(["node", "-e", script, mode], input=data, capture_output=True, timeout=30)
@@ -226,16 +390,39 @@ class InstallerInContainerScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target, script = self.script(directory)
             first, second = b"A" * 64, b"B" * 64
-            self.assertEqual(self.node(script, "install", first).returncode, 0)
+            res_install = self.node(script, "install", first)
+            self.assertEqual(res_install.returncode, 0)
+            self.assertEqual(json.loads(res_install.stdout.decode()), {"existed": False})
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertNotEqual(self.node(script, "install", second).returncode, 0)
             self.assertEqual(target.read_bytes(), first)
-            self.assertEqual(self.node(script, "replace", second).returncode, 0)
+            res_replace = self.node(script, "replace", second)
+            self.assertEqual(res_replace.returncode, 0)
+            meta = json.loads(res_replace.stdout.decode())
+            self.assertTrue(meta["existed"])
+            self.assertEqual(base64.b64decode(meta["data"]), first)
             self.assertEqual(target.read_bytes(), second)
             target.chmod(0o644)
             self.assertNotEqual(self.node(script, "replace", first).returncode, 0)
             self.assertEqual(target.read_bytes(), second)
             self.assertEqual([p.name for p in Path(directory).iterdir()], ["ingest-token"])
+
+    def test_rollback_script_restores_and_removes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target, script = self.script(directory, installer.ROLLBACK)
+            original, replacement = b"C" * 64, b"D" * 64
+            target.write_bytes(replacement)
+            target.chmod(0o600)
+            res_restore = self.node(script, "restore", original)
+            self.assertEqual(res_restore.returncode, 0)
+            self.assertEqual(target.read_bytes(), original)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([p.name for p in Path(directory).iterdir()], ["ingest-token"])
+            res_remove = self.node(script, "remove", b"")
+            self.assertEqual(res_remove.returncode, 0)
+            self.assertFalse(target.exists())
+            # Idempotent remove when already absent.
+            self.assertEqual(self.node(script, "remove", b"").returncode, 0)
 
     def test_rejects_malformed_token(self):
         with tempfile.TemporaryDirectory() as directory:

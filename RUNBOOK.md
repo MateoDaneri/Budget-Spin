@@ -322,7 +322,7 @@ as purchases. Categories do not cause imports to be counted in budget totals.
 ### Environment variables (names only — values live in the untracked `.env.production`)
 | Variable | Read by | Notes |
 |---|---|---|
-| `INGEST_TOKEN_FILE` | Compose (interpolation) | Host path of the trigger token file mounted into both schedulers; default `./.ingest-token` next to `docker-compose.prod.yml` (git- and docker-ignored). Mode 0600, owner uid 1000 |
+| `INGEST_TOKEN_FILE` | Compose (interpolation) and `install-ingest-token.py` | Host path of the trigger token file mounted into both schedulers; default `./.ingest-token` next to `docker-compose.prod.yml` (git- and docker-ignored). Mode 0600, owner uid 1000. Custom token paths must live outside the repository checkout (the installer refuses non-`.ingest-token` paths inside the checkout) |
 | `INGEST_TOKEN` | app only (legacy override) | **Do not set.** If present it wins over `/app/data/ingest-token`, so the schedulers (which read the file) get 401; `install-ingest-token.py` refuses to run while it is set. Token format: 32–256 chars of `[A-Za-z0-9_-]`; anything else, or the old example placeholder, makes the routes answer 503 |
 | `INGEST_INTERVAL` | `ingest` scheduler | Seconds between Itaú passes (default 900) |
 | `SPLITWISE_INGEST_INTERVAL` | `splitwise-ingest` scheduler | Seconds between Splitwise syncs (default 3600) |
@@ -341,7 +341,7 @@ sidecars share the same hardening and the same token file:
 |---|---|
 | Image | `curlimages/curl:8.11.1`, pinned by digest |
 | Runtime | `user: "1000:1000"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `pids_limit: 64` |
-| Network | only `ingest-internal` (`internal: true`, no route outside Docker) |
+| Network | only `ingest-internal` (`internal: true`, isolates schedulers from external egress and the `proxy` network; internal peers on `ingest-internal` can reach each other) |
 | Volumes | only the token file, read-only at `/run/ingest-token`; never the data volume |
 | Token | host file `${INGEST_TOKEN_FILE:-./.ingest-token}` (mode 0600, uid 1000) + the same value in `/app/data/ingest-token` for the app; never an environment variable, so `docker inspect` does not show it |
 | Visible in `docker compose ps` | yes |
@@ -352,14 +352,23 @@ python3 scripts/install-ingest-token.py            # once: creates both token fi
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d
 ```
-The installer generates the token and sends it only over `docker exec -i` stdin
-(as the app's unprivileged user); it uses only `docker inspect` and
-`docker exec`, never creates containers or networks, and refuses: an existing
-token without `--replace`, a token directory writable by group/others, an
-existing file with group/other permissions, running as a uid other than 1000 or
-root, and an app with `INGEST_TOKEN` set. The base `up -d` (no profile) never
-needs the token file; a profile started without it fails to start
-(`create_host_path: false`) instead of mounting an empty directory.
+The installer resolves the host path with precedence `--token-file` >
+`INGEST_TOKEN_FILE` process env > `INGEST_TOKEN_FILE` in `.env.production` >
+`./.ingest-token`, and refuses custom paths inside the repository checkout
+(unless directly at root as `.ingest-token` or `.ingest-token.*`) so a token
+cannot leak into Git or the Docker build context. It serializes concurrent runs
+with an exclusive lock (`<token_dir>/.ingest-token.lock`, mode 0600), stages the
+host file in a mode-0600 sibling temp file before touching the app, sends the
+generated token only over `docker exec -i` stdin (as the app's unprivileged
+user), commits the host file atomically with `os.replace`, and performs a
+best-effort rollback of `/app/data/ingest-token` if the host replace fails. It
+uses only `docker inspect` and `docker exec`, never creates containers or
+networks, and refuses: an existing token without `--replace`, a token directory
+writable by group/others, an existing file with group/other permissions, running
+as a uid other than 1000 or root, and an app with `INGEST_TOKEN` set. The base
+`up -d` (no profile) never needs the token file; a profile started without it
+fails to start (`create_host_path: false`) instead of mounting an empty
+directory.
 
 **Rotate:** `python3 scripts/install-ingest-token.py --replace`, then
 `docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest --profile splitwise-ingest up -d --force-recreate ingest splitwise-ingest`.
@@ -507,7 +516,7 @@ anything that can reach the app. Rotate the token (`--replace`) or remove
 ### When a run fails
 | Trigger answer | Meaning | Check |
 |---|---|---|
-| 503 `Ingest is not configured.` | no usable token in the app | `/app/data/ingest-token` exists, is a regular file (not a symlink), mode 0600, valid format; or a stray `INGEST_TOKEN` in the app that is invalid |
+| 503 `Ingest is not configured.` | no usable token in the app | `/app/data/ingest-token` exists, is an owner-only regular file (not a symlink, `mode & 0o077 === 0`, recommended `0600`), at most 512 bytes, valid format; or a stray `INGEST_TOKEN` in the app that is invalid |
 | 401 `Unauthorized.` | scheduler token ≠ app token | `INGEST_TOKEN` set in the app (wins over the file); sidecars not recreated after `--replace`; `INGEST_TOKEN_FILE` pointing at another file |
 | 409 `Ingest already running.` | a pass is still running in that process | wait; do not run several app replicas |
 | 500 `Ingest failed.` | the pass threw | latest `ingest_runs` row: `IMAP synchronization failed.` → credential, connection or provider; also cursor errors and a full quarantine. **No new row** → it failed before the pass: IMAP not configured, or an IMAP credential file that is not private or not valid. The route does not log the exception |
