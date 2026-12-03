@@ -347,9 +347,11 @@
           <span class="tag area">Operación · schedulers</span>
           <span class="tag prio-med">Prioridad media</span>
           <span class="tag when">Al final del proyecto</span>
+          <span class="tag done">Resuelta · en rama, sin desplegar</span>
         </div>
         <h2>Un solo camino para activar los schedulers</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">docker-compose.prod.yml</code> (perfiles <code class="inline">ingest</code> y <code class="inline">splitwise-ingest</code>), <code class="inline">scripts/activate-sync.py</code>, <code class="inline">src/ingest/trigger-token.ts</code></p>
+        <p class="status-note">Estado: resuelta en la rama <code class="inline">neon/feat-unify-schedulers</code> el 2026-12-03; sin mergear ni desplegar. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -386,6 +388,18 @@
         <h3>Cuándo</h3>
         <p>Antes del primer despliegue de la rama, si es posible; si no, al final del proyecto.</p>
       </section>
+
+      <div class="callout resolved">
+        <h4>Resolución</h4>
+        <ul style="margin-bottom:0;">
+          <li>Un solo camino: los perfiles de Compose <code class="inline">ingest</code> y <code class="inline">splitwise-ingest</code>. Se retiraron <code class="inline">scripts/activate-sync.py</code> y su test.</li>
+          <li>Endurecimiento del script llevado a ambos servicios: <code class="inline">user: "1000:1000"</code>, <code class="inline">read_only</code>, <code class="inline">cap_drop: [ALL]</code>, <code class="inline">no-new-privileges</code>, <code class="inline">pids_limit: 64</code>, imagen de curl fijada por digest, solo la red <code class="inline">ingest-internal</code> (<code class="inline">internal: true</code>), sin el volumen de datos.</li>
+          <li>El token ya no es variable de entorno de los schedulers (no aparece en <code class="inline">docker inspect</code>): es un archivo privado del host (<code class="inline">${INGEST_TOKEN_FILE:-./.ingest-token}</code>, modo 0600, uid 1000) montado de solo lectura en <code class="inline">/run/ingest-token</code> con <code class="inline">create_host_path: false</code>; se relee en cada pasada y llega a curl por stdin (<code class="inline">printf | curl -K -</code>), nunca en argv. Sin el archivo, el <code class="inline">up -d</code> base sigue arrancando solo la app.</li>
+          <li><code class="inline">scripts/install-ingest-token.py</code> genera el token y lo deja en el archivo del host y en <code class="inline">/app/data/ingest-token</code> (vía stdin de <code class="inline">docker exec</code>, como usuario <code class="inline">node</code>). Se niega con permisos amplios, sin <code class="inline">--replace</code> si ya existe, o si la app tiene <code class="inline">INGEST_TOKEN</code>; solo usa <code class="inline">docker inspect</code> y <code class="inline">docker exec</code> (no crea contenedores ni redes).</li>
+          <li><code class="inline">triggerToken()</code> abre el archivo con <code class="inline">O_NOFOLLOW | O_NONBLOCK</code> y valida sobre el descriptor (archivo regular, sin permisos de grupo/otros). <code class="inline">INGEST_TOKEN</code> sigue teniendo precedencia solo como override heredado (tests e instalaciones viejas).</li>
+          <li>Tests: <code class="inline">tests/operational/test_compose_schedulers.py</code> (texto del Compose, config resuelta con <code class="inline">docker compose config</code> si está disponible, invariantes del instalador) y <code class="inline">tests/trigger-token.test.ts</code> (casos de archivo).</li>
+        </ul>
+      </div>
     </article>
 
     <!-- ====================== MEJORA #6 ====================== -->

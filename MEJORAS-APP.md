@@ -76,6 +76,8 @@ Splitwise · sincronización · Prioridad media · Al final del proyecto · `src
 ## MEJ-005 — Un solo camino para activar los schedulers
 Operación · schedulers · Prioridad media · Al final del proyecto · `docker-compose.prod.yml` (perfiles `ingest` y `splitwise-ingest`), `scripts/activate-sync.py`, `src/ingest/trigger-token.ts`
 
+**Estado:** resuelta en la rama `neon/feat-unify-schedulers` el 2026-12-03; sin mergear ni desplegar. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.
+
 - **Qué:** quedarse con un único mecanismo para disparar las sincronizaciones. Hoy hay dos, excluyentes entre sí:
   - Perfiles de Compose: sidecars `ingest` y `splitwise-ingest`, con el token en la variable `INGEST_TOKEN`.
   - `scripts/activate-sync.py`: contenedores creados con `docker run` fuera de Compose, red interna propia y token en el archivo `/app/data/ingest-token`. El script se niega a seguir si la app tiene `INGEST_TOKEN` o la clave de Splitwise configuradas como variables.
@@ -85,6 +87,13 @@ Operación · schedulers · Prioridad media · Al final del proyecto · `docker-
 - **Cómo (verificar al implementar):** elegir uno. Compose es declarativo y versionado; el script aplica más endurecimiento (`--read-only`, `--cap-drop ALL`, `no-new-privileges`, límite de PIDs, usuario sin privilegios). Llevar ese endurecimiento a los servicios de Compose y retirar el script parece el camino más simple. Unificar la ubicación del token (archivo privado montado, no variable de entorno visible en `docker inspect`).
 - **Alcance y riesgo:** solo configuración y documentación; no toca datos. Si ya hay una instalación activada con el script, migrarla requiere parar y quitar esos contenedores antes de levantar los perfiles.
 - **Cuándo:** antes del primer despliegue de la rama, si es posible; si no, al final del proyecto.
+- **Resolución:**
+  - Un solo camino: los perfiles de Compose `ingest` y `splitwise-ingest`. Se retiraron `scripts/activate-sync.py` y su test.
+  - Endurecimiento del script llevado a ambos servicios: `user: "1000:1000"`, `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, `pids_limit: 64`, imagen de curl fijada por digest, solo la red `ingest-internal` (`internal: true`), sin el volumen de datos.
+  - El token ya no es variable de entorno de los schedulers (no aparece en `docker inspect`): es un archivo privado del host (`${INGEST_TOKEN_FILE:-./.ingest-token}`, modo 0600, uid 1000) montado de solo lectura en `/run/ingest-token` con `create_host_path: false`; se relee en cada pasada y llega a curl por stdin (`printf | curl -K -`), nunca en argv. Sin el archivo, el `up -d` base sigue arrancando solo la app.
+  - `scripts/install-ingest-token.py` genera el token y lo deja en el archivo del host y en `/app/data/ingest-token` (vía stdin de `docker exec`, como usuario `node`). Se niega con permisos amplios, sin `--replace` si ya existe, o si la app tiene `INGEST_TOKEN`; solo usa `docker inspect` y `docker exec` (no crea contenedores ni redes).
+  - `triggerToken()` abre el archivo con `O_NOFOLLOW | O_NONBLOCK` y valida sobre el descriptor (archivo regular, sin permisos de grupo/otros). `INGEST_TOKEN` sigue teniendo precedencia solo como override heredado (tests e instalaciones viejas).
+  - Tests: `tests/operational/test_compose_schedulers.py` (texto del Compose, config resuelta con `docker compose config` si está disponible, invariantes del instalador) y `tests/trigger-token.test.ts` (casos de archivo).
 
 ## MEJ-006 — Autenticar `/api/fx-rate` y acotar la exclusión `api` del proxy
 Seguridad · rutas API · Prioridad media · Al final del proyecto · `proxy.ts` (`config.matcher`), `app/api/fx-rate/route.ts`
