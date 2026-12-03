@@ -75,27 +75,28 @@
     <section class="card">
       <h2>Where the project is</h2>
       <p>Goal: take BudgetSpin from a local-only Docker app to a self-hosted production app on a personal server reached over Tailscale, behind Traefik. Implemented incrementally, one phase per session.</p>
-      <p><span class="badge done">Phase 2 done</span> &nbsp; <span class="badge next">Phase 3 next</span> &nbsp; (3/9). Phases 0–2 complete: base hygiene, CI gates, and a reproducible hardened image. Next: build &amp; publish the image in CI with scanning as a gate. Full detail in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a> — do not re-derive state from code/git.</p>
+      <p><span class="badge done">Phase 3 done</span> &nbsp; <span class="badge next">Phase 4 next</span> &nbsp; (4/9 phases, 44%). Phases 0–3 complete: base hygiene, CI gates, a reproducible hardened image, and build &amp; publish in CI (Trivy gate, SBOM, private GHCR package tagged by SHA). Next: CD — CI triggers the deploy. Full detail in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a> — do not re-derive state from code/git.</p>
       <div class="grid two">
-        <div class="tile"><b>Development</b><p>Mac + Docker Compose (<code class="inline">docker-compose.yml</code>).</p></div>
-        <div class="tile"><b>Delivery</b><p>Git + SSH over Tailscale (today server-side build; CD is Phase 4).</p></div>
+        <div class="tile"><b>Development</b><p>Workstation holds code and orchestrates work; builds, deployment tests, and deploys run on the server (optional local Docker Compose dev setup in <code class="inline">docker-compose.yml</code>).</p></div>
+        <div class="tile"><b>Delivery</b><p>CI builds, scans and publishes <code class="inline">ghcr.io/mateodaneri/budget-spin:sha-&lt;hex&gt;</code> to GHCR (Phase 3); <code class="inline">docker-compose.prod.yml</code> now pulls the published image and Phases 4–7 CD/rollback/backup/monitoring templates (<code class="inline">scripts/server-deploy.sh</code>, <code class="inline">.github/workflows/deploy.yml</code>, <code class="inline">docker-compose.monitoring.yml</code>) are merged in local <code class="inline">main</code> (pending push, CI/server verification, one-time server/GitHub CD setup and live rehearsal).</p></div>
         <div class="tile"><b>Production</b><p>Traefik + non-root Next.js container (<code class="inline">docker-compose.prod.yml</code>).</p></div>
         <div class="tile"><b>State</b><p>SQLite in a persistent Docker volume.</p></div>
       </div>
     </section>
 
     <section class="card">
-      <h2>Runtime architecture (as of Phase 2)</h2>
+      <h2>Runtime architecture (Phase 2 design, updated to <code class="inline">main</code>)</h2>
       <ul>
-        <li><strong>Image:</strong> multi-stage Dockerfile. Builder runs <code class="inline">npm ci</code> + <code class="inline">next build</code>; the final stage carries only the Next <code class="inline">standalone</code> output + <code class="inline">.next/static</code> + <code class="inline">public</code> + an esbuild-bundled <code class="inline">migrate.mjs</code>. No devDeps, no toolchain, no <code class="inline">src/</code>. Base <code class="inline">node:24-slim</code> pinned by digest. The runtime stage applies Debian security updates and removes <code class="inline">npm</code>, <code class="inline">npx</code>, <code class="inline">yarn</code> and <code class="inline">corepack</code> from the base image (since 2026-11-11); the dev compose builds the <code class="inline">builder</code> stage, which keeps npm.</li>
-        <li><strong>Least privilege:</strong> runs as <code class="inline">USER node</code> (uid 1000); code is root-owned read-only, only <code class="inline">/app/data</code> is writable.</li>
-        <li><strong>Startup:</strong> <code class="inline">node migrate.mjs &amp;&amp; node server.js</code> (no npm at runtime). The prod compose wraps it with a guard that aborts if <code class="inline">BUDGETSPIN_AUTH_SECRET</code> is unset.</li>
+        <li><strong>Image:</strong> multi-stage Dockerfile. Builder runs <code class="inline">npm ci</code> + <code class="inline">next build</code>; the final stage carries only the Next <code class="inline">standalone</code> output + <code class="inline">.next/static</code> + <code class="inline">public</code> + an esbuild-bundled <code class="inline">migrate.mjs</code>. No devDeps, no toolchain, no <code class="inline">src/</code>. Base <code class="inline">node:24-slim</code> pinned by digest (<code class="inline">sha256:6f7b03f…</code> on both stages). The runtime stage applies Debian security updates and removes <code class="inline">npm</code>, <code class="inline">npx</code>, <code class="inline">yarn</code> and <code class="inline">corepack</code> from the base image (since 2026-11-11); the dev compose builds the <code class="inline">builder</code> stage, which keeps npm.</li>
+        <li><strong>Statement worker (PR #81):</strong> the builder also installs <code class="inline">gcc</code> + <code class="inline">libc6-dev</code>, bundles <code class="inline">scripts/statement-worker.ts</code> into <code class="inline">statement-worker.mjs</code> with esbuild and compiles <code class="inline">scripts/pdf-sandbox.c</code> into <code class="inline">pdf-sandbox</code>. The runtime stage receives only those two outputs plus <code class="inline">node_modules/pdfjs-dist</code>; the compiler stays in the builder. It also carries <code class="inline">install-provider-secret.mjs</code>.</li>
+        <li><strong>Least privilege:</strong> runs as <code class="inline">USER node</code> (uid 1000); app code is root-owned read-only so <code class="inline">node</code> cannot overwrite it, and <code class="inline">/app/data</code> is the writable persistent data directory (container rootfs is not set to <code class="inline">read_only: true</code>, so standard temp paths such as <code class="inline">/tmp</code> remain writable).</li>
+        <li><strong>Startup:</strong> <code class="inline">docker-compose.prod.yml</code> wraps <code class="inline">exec node server.js</code> with a guard that aborts if <code class="inline">BUDGETSPIN_AUTH_SECRET</code> is unset (no npm at runtime); <code class="inline">scripts/server-deploy.sh</code> runs <code class="inline">backup → node migrate.mjs → up -d</code> explicitly (Phase 6), while <code class="inline">Dockerfile</code> keeps <code class="inline">node migrate.mjs &amp;&amp; node server.js</code> as its default CMD and request-path helpers in <code class="inline">repository.ts</code> still invoke idempotent <code class="inline">migrate()</code> as an in-app safeguard.</li>
         <li><strong>Routing:</strong> Traefik labels on the app service; private hostname <code class="inline">budget-spin.ts.local</code> over Tailscale; no host port published.</li>
         <li><strong>Data:</strong> SQLite at <code class="inline">/app/data/budgetspin.sqlite</code> in volume <code class="inline">budgetspin-prod-data</code>; created/seeded by <code class="inline">migrate()</code> on first start; persists across deploys. The image contains <em>no</em> database (see <a href="BITACORA-OBSTACULOS.html">OBS-008</a>).</li>
       </ul>
       <div class="callout note">
-        <h4>Result</h4>
-        Image 1.75 GB → 421 MB (−76%), non-root, reproducible (digest pin + <code class="inline">npm ci</code>). Verified: <code class="inline">whoami</code> = node, <code class="inline">migrate.mjs</code> runs standalone, <code class="inline">GET /login</code> 200.
+        <h4>Result (measured at Phase 2 close, 2026-06-15)</h4>
+        Image 1.75 GB → 421 MB (−76%), non-root, reproducible (digest pin + <code class="inline">npm ci</code>). Verified: <code class="inline">whoami</code> = node, <code class="inline">migrate.mjs</code> runs standalone, <code class="inline">GET /login</code> 200. The size has not been re-measured since the integrations and the statement worker were added.
       </div>
     </section>
 
@@ -103,10 +104,11 @@
       <h2>App capabilities</h2>
       <h3>Auth</h3>
       <ul>
-        <li>Single local user <code class="inline">mdaneri</code>; legacy local-user data migrates to it. First login initializes the password (stored as hash + salt).</li>
+        <li>Single local user (<code class="inline">&lt;local-user&gt;</code>); legacy local-user data migrates to it. First login initializes the password (stored as hash + salt).</li>
         <li>Session as a signed HTTP-only cookie; credential comparison via <code class="inline">timingSafeEqual</code> (<code class="inline">src/auth/session.ts</code>); routes protected by <code class="inline">proxy.ts</code>; logout in the header.</li>
         <li>2FA is modeled for later but <strong>not enforced yet</strong>.</li>
         <li><strong>API auth model:</strong> every <code class="inline">/api/*</code> route goes through <code class="inline">proxy.ts</code>; the allow/deny decision is <code class="inline">decideAccess</code> in <code class="inline">src/auth/access-policy.ts</code> (default closed). Without a session a page redirects to <code class="inline">/login?next=…</code> and an API path gets <strong>401 JSON</strong>. Only <code class="inline">/api/ingest/itau</code> and <code class="inline">/api/ingest/splitwise</code> skip the session (exact path match) because they check their own bearer token. <code class="inline">/api/fx-rate</code> also checks the session itself.</li>
+        <li>The proxy verifies the session cookie's HMAC with <code class="inline">crypto.subtle.verify</code> (constant time; strict base64url decoding in <code class="inline">src/auth/session-token.ts</code>, malformed values fail closed). Every protected server action, including all of <code class="inline">src/actions/forms.ts</code>, checks <code class="inline">getCurrentSession()</code> itself (auth actions intentionally do not require a prior session; defense in depth behind the proxy; merged into local <code class="inline">main</code>, pending CI/server validation).</li>
         <li>Form and login errors travel as fixed codes in <code class="inline">?error=</code> and pages map them to fixed text (<code class="inline">src/actions/error-codes.ts</code>); the query value is never rendered.</li>
       </ul>
       <h3>Finance</h3>
@@ -119,20 +121,40 @@
       </ul>
     </section>
 
-    <section class="card">
-      <h2>UI refresh — in progress (branch <code class="inline">feat/ui-modern-refresh</code>, uncommitted)</h2>
-      <p>Not a roadmap phase — a UI/architecture change running in parallel with the deploy roadmap, kept here per the doc-system convention (architecture/state → HANDOFF) regardless of roadmap fit.</p>
+    <section class="card" id="ui-navigation">
+      <h2>UI layout &amp; navigation</h2>
+      <p>Not a roadmap phase. Describes the layout as it is on <code class="inline">main</code>.</p>
+      <div class="grid two">
+        <div class="tile"><b>No session</b><p><code class="inline">auth-shell</code> &gt; <code class="inline">auth-topbar</code> (brand + theme toggle) + the page (login).</p></div>
+        <div class="tile"><b>With session</b><p><code class="inline">app-layout</code> &gt; <code class="inline">sidebar</code> (brand, <code class="inline">NavLinks</code>, theme toggle + logout form) + <code class="inline">mobile-navigation</code> (<code class="inline">MobileNav</code>) + <code class="inline">app-content</code> &gt; <code class="inline">content-inner</code> (<code class="inline">Breadcrumb</code> + page). A “Skip to main content” link comes first.</p></div>
+      </div>
+      <p><code class="inline">app/layout.tsx</code> picks the path with <code class="inline">getCurrentSession()</code>. <strong>Single source of truth:</strong> <code class="inline">app/components/nav-config.ts</code> defines the 10 routes and the <code class="inline">isNavLinkActive</code> / <code class="inline">matchNavLink</code> helpers; sidebar, mobile bar and breadcrumb all read from it.</p>
+      <table>
+        <thead><tr><th>#</th><th>Route</th><th>Label</th><th>Mobile placement</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><code class="inline">/</code></td><td>Overview</td><td><span class="badge done">Bar</span></td></tr>
+          <tr><td>2</td><td><code class="inline">/income</code></td><td>Income</td><td><span class="badge next">More menu</span></td></tr>
+          <tr><td>3</td><td><code class="inline">/expenses</code></td><td>Expenses</td><td><span class="badge done">Bar</span></td></tr>
+          <tr><td>4</td><td><code class="inline">/balance</code></td><td>Balance</td><td><span class="badge next">More menu</span></td></tr>
+          <tr><td>5</td><td><code class="inline">/bills</code></td><td>Bills</td><td><span class="badge next">More menu</span></td></tr>
+          <tr><td>6</td><td><code class="inline">/transactions</code></td><td>Transactions</td><td><span class="badge done">Bar</span></td></tr>
+          <tr><td>7</td><td><code class="inline">/splitwise</code></td><td>Splitwise</td><td><span class="badge next">More menu</span></td></tr>
+          <tr><td>8</td><td><code class="inline">/plans</code></td><td>Plans</td><td><span class="badge done">Bar</span></td></tr>
+          <tr><td>9</td><td><code class="inline">/categories</code></td><td>Categories</td><td><span class="badge next">More menu</span></td></tr>
+          <tr><td>10</td><td><code class="inline">/setup</code></td><td>Setup</td><td><span class="badge next">More menu</span></td></tr>
+        </tbody>
+      </table>
       <ul>
-        <li>Layout switched from a single top bar (<code class="inline">page-shell</code>/<code class="inline">topbar</code>) to a sidebar shell: <code class="inline">app-layout</code> &gt; <code class="inline">sidebar</code> (brand, <code class="inline">NavLinks</code>, theme toggle + logout) + <code class="inline">app-content</code> &gt; <code class="inline">content-inner</code> (<code class="inline">Breadcrumb</code> + page content).</li>
-        <li>Unauthenticated render path split into its own <code class="inline">auth-shell</code>/<code class="inline">auth-topbar</code> (previously the same <code class="inline">topbar</code> handled both states via conditional rendering).</li>
-        <li>Nav links extracted from inline JSX in <code class="inline">layout.tsx</code> into <code class="inline">app/components/nav-config.ts</code>: single source of truth for the 6 routes (Overview, Income, Recurring, Plans, Categories, Setup) + <code class="inline">isNavLinkActive</code>/<code class="inline">matchNavLink</code> helpers.</li>
-        <li><code class="inline">app/components/NavLinks.tsx</code> (client component, <code class="inline">usePathname</code>): renders the sidebar nav, marks the active link (<code class="inline">is-active</code> class, <code class="inline">aria-current="page"</code>).</li>
-        <li><code class="inline">app/components/NavIcon.tsx</code>: inline SVG icon set keyed by route (<code class="inline">NavIconKey</code>), one path set per nav item.</li>
-        <li><code class="inline">app/components/Breadcrumb.tsx</code> (client component): shows <code class="inline">Budget / &lt;current section&gt;</code> above page content, driven by <code class="inline">matchNavLink(pathname)</code>.</li>
-        <li><code class="inline">app/globals.css</code>: large rework (~787 lines changed) adding the new layout/sidebar/breadcrumb/nav-icon classes plus incidental visual polish (tables, form fields, status pills, charts) not yet isolated from the layout change in the diff.</li>
-        <li><strong>Security note:</strong> no auth-logic change — <code class="inline">getCurrentSession()</code> in <code class="inline">layout.tsx</code> is the same gate as before; the <code class="inline">auth-shell</code> vs <code class="inline">app-layout</code> split only changes which markup renders <em>after</em> that existing check, not what's checked.</li>
-        <li><strong>State:</strong> all of the above is unstaged/untracked on <code class="inline">feat/ui-modern-refresh</code> — not committed, not merged, not part of any roadmap phase.</li>
+        <li><code class="inline">app/components/NavLinks.tsx</code> (client, <code class="inline">usePathname</code>): sidebar nav; the active link gets <code class="inline">is-active</code> and <code class="inline">aria-current="page"</code>.</li>
+        <li><code class="inline">app/components/MobileNav.tsx</code> (client): four primary links in the bar (<code class="inline">/</code>, <code class="inline">/transactions</code>, <code class="inline">/expenses</code>, <code class="inline">/plans</code>); the other six go in a <code class="inline">&lt;details&gt;</code> “More” menu, which is marked active when one of them is the current page and closes when a link is followed.</li>
+        <li><code class="inline">app/components/NavIcon.tsx</code>: inline SVG icon per <code class="inline">NavIconKey</code>.</li>
+        <li><code class="inline">app/components/Breadcrumb.tsx</code> (client): <code class="inline">Budget / &lt;current section&gt;</code> from <code class="inline">matchNavLink(pathname)</code>; an unknown path falls back to Overview.</li>
+        <li><code class="inline">/login</code> lives outside the nav; <code class="inline">/</code> is active only on the exact path, other links also match their sub-paths.</li>
       </ul>
+      <div class="callout sec">
+        <h4>Security note</h4>
+        Navigation is presentation only; hiding a link does not protect a route. Access is decided by <code class="inline">proxy.ts</code> / <code class="inline">decideAccess</code> (matcher covers every path except Next static assets and the favicon). The actions in <code class="inline">balance.ts</code>, <code class="inline">bills.ts</code>, <code class="inline">transactions.ts</code>, <code class="inline">reconciliation.ts</code> and <code class="inline">import-categories.ts</code> also check the session themselves; the 15 actions in <code class="inline">src/actions/forms.ts</code> rely on the proxy alone.
+      </div>
     </section>
 
     <section class="card" id="finance-integrations">
@@ -141,7 +163,7 @@
         <h4>State</h4>
         <strong>Merged into main via PR 58 and deployed on 2026-11-10.</strong> Lint, typecheck, the test suite (126 tests) and the production build passed under Node 24 on 2026-11-10 at commit <code class="inline">b71b5de</code>; the logic has not been checked against real bank or Splitwise data. Everything below describes the code as written, not observed behavior. Not a roadmap phase; roadmap state stays in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a>.
       </div>
-      <p>The branch adds three things on top of the budget plan: importing bank purchase/transfer notices from e-mail, persisting Splitwise expenses, and an <em>observed spending</em> view on the dashboard that combines both. It also carries the refined UI (eight navigation entries, including <code class="inline">/transactions</code> and <code class="inline">/splitwise</code>). The monetary rules of observed spending are in <a href="FINANCIAL-RULES.html">FINANCIAL-RULES</a>; they are not repeated here.</p>
+      <p>The branch adds three things on top of the budget plan: importing bank purchase/transfer notices from e-mail, persisting Splitwise expenses, and an <em>observed spending</em> view on the dashboard that combines both. It also carried the refined UI (eight navigation entries at the time, including <code class="inline">/transactions</code> and <code class="inline">/splitwise</code>; ten on <code class="inline">main</code> today, see <a href="#ui-navigation">UI layout &amp; navigation</a>). The monetary rules of observed spending are in <a href="FINANCIAL-RULES.html">FINANCIAL-RULES</a>; they are not repeated here.</p>
 
       <h3>Data flow (conceptual diagram, not measured data)</h3>
       <figure style="margin:8px 0;">
@@ -211,8 +233,8 @@
         <tr><td><code class="inline">src/ingest/ingest-itau.ts</code></td><td>One ingest pass over IMAP (the only mail provider; the Gmail API / OAuth path was removed): processes candidates, inserts as <code class="inline">pending</code> (dedup by Message-ID), writes an <code class="inline">ingest_runs</code> row.</td></tr>
         <tr><td><code class="inline">src/ingest/imap.ts</code>, <code class="inline">imap-quarantine.ts</code></td><td>Read-only IMAP by UID window (500 UIDs, 1 MiB per message, up to 10 windows per pass); cursor = <code class="inline">UIDVALIDITY</code> + last UID in <code class="inline">ingest_cursors</code>; private JSON quarantine (UID + reason, max 1000).</td></tr>
         <tr><td><code class="inline">src/ingest/itau-parser.ts</code>, <code class="inline">itau-transfer.ts</code></td><td>Pure parsers. Candidate = sender address in the bank's domain + subject pattern. Defines the fixed quarantine reasons.</td></tr>
-        <tr><td><code class="inline">src/ingest/sender-auth.ts</code></td><td>Pure parser of <code class="inline">Authentication-Results</code> (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict <code class="inline">pass</code> / <code class="inline">fail</code> / <code class="inline">none</code>; trusted authserv-id from <code class="inline">ITAU_IMAP_AUTHSERV_ID</code>. Observation only (<a href="MEJORAS-APP.html#mej-002">MEJ-002</a>).</td></tr>
-        <tr><td><code class="inline">src/ingest/trigger-token.ts</code></td><td>Bearer token for the trigger routes, from <code class="inline">INGEST_TOKEN</code> or the private file <code class="inline">/app/data/ingest-token</code>; invalid or placeholder value → routes answer 503.</td></tr>
+        <tr><td><code class="inline">src/ingest/sender-auth.ts</code></td><td>Pure parser of <code class="inline">Authentication-Results</code> (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict <code class="inline">pass</code> / <code class="inline">fail</code> / <code class="inline">none</code>; trusted authserv-id from <code class="inline">ITAU_IMAP_AUTHSERV_ID</code>. Mode from <code class="inline">ITAU_IMAP_SENDER_AUTH_MODE</code>: <code class="inline">observe</code> (default) or opt-in <code class="inline">enforce</code> (<a href="MEJORAS-APP.html#mej-002">MEJ-002</a>).</td></tr>
+        <tr><td><code class="inline">src/ingest/trigger-token.ts</code></td><td>Bearer token for the trigger routes, from the private file <code class="inline">/app/data/ingest-token</code> (opened with <code class="inline">O_NOFOLLOW | O_NONBLOCK</code>, must be an owner-only regular file — <code class="inline">mode &amp; 0o077 === 0</code>, recommended <code class="inline">0600</code> — with a bounded read up to 512 bytes); <code class="inline">INGEST_TOKEN</code> still wins as a legacy override and must not be set; invalid, oversized, or placeholder value → routes answer 503.</td></tr>
         <tr><td><code class="inline">src/splitwise/*</code></td><td>Client (pagination with a time budget and page cap, no item ceiling), credential (env or private file), snapshot store, activity/balance store, <code class="inline">syncSplitwise()</code> (chooses a full or incremental pass; details in <a href="RUNBOOK.html">RUNBOOK</a>).</td></tr>
         <tr><td><code class="inline">src/finance/actual-spending.ts</code>, <code class="inline">src/actions/reconciliation.ts</code></td><td>Observed spending and pair rejection (see FINANCIAL-RULES).</td></tr>
         <tr><td><code class="inline">app/api/ingest/itau</code>, <code class="inline">app/api/ingest/splitwise</code></td><td>POST trigger routes: 503 not configured, 401 bad token (constant-time compare), 409 already running (per process), 500 generic failure.</td></tr>
@@ -222,12 +244,14 @@
       <h3>New tables</h3>
       <table>
         <tr><th>Table</th><th>Holds</th></tr>
-        <tr><td><code class="inline">transactions</code></td><td>Imported notices; <code class="inline">kind</code> purchase / transfer_out / transfer_in; <code class="inline">is_bill_payment</code> for Itaú Pagos payments (“Pago realizado”: amount + collection network such as SISTARBANC, not the biller; recurring key <code class="inline">payment:&lt;network&gt;:&lt;CUR&gt;:&lt;amount&gt;</code>; <code class="inline">/bills</code> suggests marking an unpaid bill with the same currency and amount); <code class="inline">is_refund</code> for reversed purchases (“consumo reembolsado”; they subtract from observed spending); <code class="inline">payment_method</code> credit / debit for purchases (from the notice subject; rows imported before the column existed were backfilled once: card details → credit, none → debit; null when unknown); <code class="inline">counterparty_bank</code> + <code class="inline">counterparty_last4</code> for outgoing transfers (destination as Itaú prints it: bank and last four account digits; Itaú masks the rest and sends no payee name; the source account is never stored); unique per user + Message-ID.</td></tr>
+        <tr><td><code class="inline">transactions</code></td><td>Imported notices; <code class="inline">kind</code> purchase / transfer_out / transfer_in; <code class="inline">is_bill_payment</code> for Itaú Pagos payments (“Pago realizado”: amount + collection network such as SISTARBANC, not the biller; recurring key <code class="inline">payment:&lt;network&gt;:&lt;CUR&gt;:&lt;amount&gt;</code>; bill allocation now requires a confirmed payment profile; equal amounts alone do not identify a service); <code class="inline">is_refund</code> for reversed purchases (“consumo reembolsado”; they subtract from observed spending); <code class="inline">payment_method</code> credit / debit for purchases (from the notice subject; rows imported before the column existed were backfilled once: card details → credit, none → debit; null when unknown); <code class="inline">counterparty_bank</code> + <code class="inline">counterparty_last4</code> for outgoing transfers (destination as Itaú prints it: bank and last four account digits; Itaú masks the rest and sends no payee name; the source account is never stored); unique per user + Message-ID.</td></tr>
         <tr><td><code class="inline">recurring_expenses.match_key</code></td><td>Ties a recurring expense to the movements that pay it: <code class="inline">merchant:&lt;merchant key&gt;</code> for purchases, <code class="inline">transfer-to:&lt;last4&gt;:&lt;CUR&gt;</code> for outgoing transfers with a readable destination (a changed amount still matches; the bank name is display-only because Itaú has spelled the same bank differently over time), else <code class="inline">transfer:&lt;CUR&gt;:&lt;amount minor&gt;</code>. Set by “Make recurring” on <code class="inline">/transactions</code>, which re-reads amount, currency and date from the stored movement; one active expense per key. Null for expenses entered by hand.</td></tr>
         <tr><td><code class="inline">bills</code>, <code class="inline">bill_payments</code></td><td>Monthly checklist of bills paid by hand (<code class="inline">/bills</code>): a bill repeats every month (optional amount + currency together, optional due day 1-31); paid is one row per bill + month with a server timestamp. Removing a bill hides it from later months but keeps months where it was paid. Never enters the real net or balance (the money is counted by notices and adjustments).</td></tr>
         <tr><td><code class="inline">contacts</code></td><td>Named transfer destinations (<code class="inline">/transactions</code> → “Name”): last digits (unique per user; the bank name is not part of the key), name, own-account flag. Digits are re-read from the stored transfer. Display only: no effect on totals.</td></tr>
         <tr><td><code class="inline">card_payments</code></td><td>“Aviso de pago de tarjeta de crédito” by Message-ID and date only (the notice body is an image, no amount). Shown on <code class="inline">/bills</code>; never counted.</td></tr>
-        <tr><td><code class="inline">schema_migrations</code></td><td>Markers of one-time data steps that must not repeat (today: <code class="inline">payment_method_backfill</code>); see <a href="BITACORA-OBSTACULOS.html#obs-012">BITACORA OBS-012</a>.</td></tr>
+        <tr><td><code class="inline">card_statements</code></td><td>Visa statement summaries (PR #81): issue date, due date and printed totals in UYU and/or USD, primary key user + Message-ID. Shown on <code class="inline">/bills</code>; never counted. See <a href="#visa-statements">Visa statement summaries</a>.</td></tr>
+        <tr><td><code class="inline">schema_migrations</code></td><td>Versioned migration ledger (<code class="inline">name</code>, <code class="inline">applied_at</code>, <code class="inline">checksum</code>) owned by <code class="inline">src/db/migrator.ts</code>. Records ordered TS migrations (<code class="inline">0001_baseline_tables</code>, <code class="inline">0002_legacy_column_convergence</code>, <code class="inline">payment_method_backfill</code>, <code class="inline">0004_payment_profiles</code>) with SHA-256 checksums over each migration's declared <code class="inline">source</code> descriptor (DDL/step spec; not arbitrary TS helpers outside <code class="inline">source</code>), failing closed on drift; preserves legacy <code class="inline">payment_method_backfill</code> rows with <code class="inline">checksum = NULL</code> (see <a href="BITACORA-OBSTACULOS.html#obs-012">BITACORA OBS-012</a>).</td></tr>
+        <tr><td><code class="inline">payment_profiles</code>, <code class="inline">bill_payment_links</code></td><td>User-owned recipient recognition rules (exact merchant text, or destination last 3–4 digits + explicit bank alias + currency) and explicit one-to-one links from an eligible transaction to a bill month (<code class="inline">/bills</code>). See <a href="#payment-profiles">Payment profiles and bill allocations</a>.</td></tr>
         <tr><td><code class="inline">transaction_reviews</code></td><td>Confirm/discard decision per transaction; the original import row is kept, the effective status is the decision if any.</td></tr>
         <tr><td><code class="inline">ingest_cursors</code>, <code class="inline">ingest_runs</code></td><td>IMAP cursor per mailbox identity hash; one row per ingest pass (counts, <code class="inline">ok</code>/<code class="inline">error</code>, fixed error text).</td></tr>
         <tr><td><code class="inline">splitwise_sync_account</code>, <code class="inline">splitwise_imports</code></td><td>Pinned Splitwise account + last sync time, update watermark (<code class="inline">updated_watermark</code>) and last full pass (<code class="inline">full_synced_at</code>); expenses by account and expense ID (shares as decimal strings).</td></tr>
@@ -272,7 +296,7 @@
       </div>
 
       <h3>Activation</h3>
-      <p>Two mutually exclusive ways to schedule the trigger routes: the Compose profiles <code class="inline">ingest</code> / <code class="inline">splitwise-ingest</code> (token in <code class="inline">INGEST_TOKEN</code>), or <code class="inline">scripts/activate-sync.py</code> (token file, containers outside Compose; it refuses to run if the app has <code class="inline">INGEST_TOKEN</code> set). Pick one. Procedures in <a href="RUNBOOK.html">RUNBOOK</a>; unifying them is <a href="MEJORAS-APP.html#mej-005">MEJ-005</a>.</p>
+      <p>One path (<a href="MEJORAS-APP.html#mej-005">MEJ-005</a>, merged into local <code class="inline">main</code>, pending CI/server validation and deploy): the Compose profiles <code class="inline">ingest</code> / <code class="inline">splitwise-ingest</code> in <code class="inline">docker-compose.prod.yml</code> (which pins top-level <code class="inline">name: budget-spin</code> so the app container stays <code class="inline">budget-spin-app-1</code> regardless of checkout directory name). Both sidecars run as uid 1000 with a read-only filesystem, no capabilities, <code class="inline">no-new-privileges</code>, a PID limit, the digest-pinned curl image and only the internal <code class="inline">ingest-internal</code> network (<code class="inline">internal: true</code>, isolating schedulers from external egress and the <code class="inline">proxy</code> network; internal peers on <code class="inline">ingest-internal</code> can reach each other); they never mount the data volume or receive provider credentials. The trigger token is a private host file (<code class="inline">${INGEST_TOKEN_FILE:-./.ingest-token}</code>) mounted read-only and passed to curl on stdin; <code class="inline">scripts/install-ingest-token.py</code> defaults to <code class="inline">budget-spin-app-1</code> (overridable via <code class="inline">BUDGETSPIN_APP_CONTAINER</code>), resolves the host path (<code class="inline">--token-file</code> &gt; <code class="inline">INGEST_TOKEN_FILE</code> env &gt; <code class="inline">.env.production</code> &gt; <code class="inline">./.ingest-token</code>, rejecting an exported empty <code class="inline">INGEST_TOKEN_FILE=""</code> when <code class="inline">.env.production</code> sets a non-empty path), refuses custom paths inside the repository checkout, serializes runs with a single app-scoped private exclusive lock (<code class="inline">~/.local/share/budgetspin/install-token.lock</code>, mode <code class="inline">0700</code> dir / <code class="inline">0600</code> file, <code class="inline">O_NOFOLLOW</code>, overridable via <code class="inline">BUDGETSPIN_INSTALL_LOCK_FILE</code>), stages the host file before updating <code class="inline">/app/data/ingest-token</code>, reconciles ambiguous/interrupted container <code class="inline">docker exec</code> installs (removing a newly staged token in non-replace mode or printing an explicit <code class="inline">--replace</code> recovery command when previous bytes are unknown), and performs a best-effort rollback of the app token if the final atomic replace fails. The retired <code class="inline">scripts/activate-sync.py</code> containers must be removed before the profiles are started (migration in <a href="RUNBOOK.html#scheduler-activation">RUNBOOK</a>).</p>
 
       <div class="callout sec" id="trust-boundary">
         <h4>Trust boundary — bank e-mails: sender authentication recorded, not enforced</h4>
@@ -283,7 +307,8 @@
           <li><strong>Which header is trusted:</strong> with <code class="inline">ITAU_IMAP_AUTHSERV_ID</code> set, the topmost instance carrying that authserv-id; instances with any other authserv-id are never used. Unset, only the topmost instance (weaker: it relies on the provider always adding its own header above anything the sender wrote).</li>
           <li><strong>Verdict:</strong> <code class="inline">pass</code> = <code class="inline">dmarc=pass</code> for the <code class="inline">From</code> domain, or <code class="inline">dkim=pass</code> signed by the <code class="inline">From</code> domain or a parent of it; <code class="inline">fail</code> = <code class="inline">dmarc=fail</code>, <code class="inline">dmarc=pass</code> for another domain, or dkim results with no aligned pass; <code class="inline">none</code> = no trusted header or no dkim/dmarc result.</li>
           <li><strong>Shown:</strong> <code class="inline">/transactions</code> labels <code class="inline">fail</code> ("Sender check failed") and <code class="inline">none</code> ("Sender unverified") per row and counts pending notices that are not <code class="inline">pass</code> in the page header.</li>
-          <li><strong>Still not enforced:</strong> nothing is blocked or quarantined, and totals are unchanged by the verdict. A forged notice still counts in observed spending until discarded. Compensating control: review pending notices, starting with the labelled ones, before relying on the totals. Enforcement is pending a decision after checking real notices.</li>
+          <li><strong>Not enforced by default:</strong> in the default <code class="inline">observe</code> mode nothing is blocked or quarantined, and totals are unchanged by the verdict. A forged notice still counts in observed spending until discarded. Compensating control: review pending notices, starting with the labelled ones, before relying on the totals.</li>
+          <li><strong>Opt-in enforcement</strong> (merged into local <code class="inline">main</code>, pending CI/server validation and deploy): <code class="inline">ITAU_IMAP_SENDER_AUTH_MODE=enforce</code> quarantines every bank notice (purchase, transfer, bill payment, card payment) whose verdict is not <code class="inline">pass</code>, with reason <code class="inline">unauthenticated</code>, before it is parsed or inserted. Unset/blank = <code class="inline">observe</code>; any other value fails the pass before fetching mail and records a failed <code class="inline">ingest_runs</code> row. Turning it on is pending a decision after checking real notices (<a href="MEJORAS-APP.html#mej-002">MEJ-002</a>, <a href="RUNBOOK.html#sender-auth-enforce">RUNBOOK</a>).</li>
         </ul>
       </div>
       <ul>
@@ -317,12 +342,98 @@
       </table>
     </section>
 
+    <section class="card" id="visa-statements">
+      <h2>Visa statement summaries — PR #81</h2>
+      <div class="callout note">
+        <h4>State</h4>
+        <strong>Merged into <code class="inline">main</code> via PR #81 (<code class="inline">bc30c61</code>, 2026-11-14).</strong> Deployment of this change is not recorded in the repo docs. Rules in <a href="FINANCIAL-RULES.html#visa-statement-summaries">FINANCIAL-RULES</a>; limits and operation in <a href="RUNBOOK.html#visa-statement-summaries">RUNBOOK</a>. This section only maps the code.
+      </div>
+      <p>Reads the Visa statement PDF that Itaú e-mails and keeps only its summary: issue date, current due date and the printed totals per currency. Informational: it creates no expense, payment or balance movement.</p>
+
+      <h3>Flow (conceptual diagram, not measured data)</h3>
+      <figure style="margin:8px 0;">
+        <svg viewBox="0 0 860 250" width="100%" role="img" aria-labelledby="visa-title visa-desc" style="max-width:100%; height:auto; font-family:ui-sans-serif, system-ui, sans-serif;">
+          <title id="visa-title">Visa statement ingest flow</title>
+          <desc id="visa-desc">After the purchase pass, runStatementIngest reads statement e-mails from the configured mailbox (default INBOX) over read-only IMAP with its own cursor. The single PDF attachment is passed on stdin to pdf-sandbox, which applies resource limits and a seccomp filter and runs statement-worker.mjs under the Node permission model. The worker returns a small summary JSON. Valid summaries go to the card_statements table and are shown on the Bills page; unreadable ones go to a quarantine by UID and are retried. A red dashed box marks the sandboxed process.</desc>
+          <defs>
+            <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#183153"/></marker>
+          </defs>
+          <rect x="300" y="12" width="300" height="104" rx="12" fill="none" stroke="#a83a31" stroke-width="1.6" stroke-dasharray="6 4"/>
+          <text x="450" y="132" text-anchor="middle" font-size="11.5" fill="#a83a31" font-weight="700">sandbox: no sockets, no writes, no credentials, 10 s</text>
+          <g font-size="12.5" fill="#15202b">
+            <rect x="6" y="36" width="138" height="58" rx="10" fill="#e7eef8" stroke="#183153"/>
+            <text x="75" y="55" text-anchor="middle" font-weight="700">Configured mailbox</text>
+            <text x="75" y="71" text-anchor="middle">(default INBOX)</text>
+            <text x="75" y="87" text-anchor="middle">IMAP, read-only</text>
+
+            <rect x="160" y="36" width="120" height="58" rx="10" fill="#fde6e2" stroke="#a83a31"/>
+            <text x="220" y="56" text-anchor="middle" font-weight="700">statement-imap</text>
+            <text x="220" y="72" text-anchor="middle">mail ≤ 8 MiB</text>
+            <text x="220" y="88" text-anchor="middle">1 PDF ≤ 4 MiB</text>
+
+            <rect x="315" y="36" width="125" height="58" rx="10" fill="#f6f8fc" stroke="#5d6b7a"/>
+            <text x="377" y="56" text-anchor="middle" font-weight="700">pdf-sandbox</text>
+            <text x="377" y="72" text-anchor="middle">rlimits</text>
+            <text x="377" y="88" text-anchor="middle">+ seccomp</text>
+
+            <rect x="455" y="36" width="130" height="58" rx="10" fill="#f6f8fc" stroke="#5d6b7a"/>
+            <text x="520" y="56" text-anchor="middle" font-weight="700">statement-worker</text>
+            <text x="520" y="72" text-anchor="middle">PDF.js, --permission</text>
+            <text x="520" y="88" text-anchor="middle">≤ 12 pages</text>
+
+            <rect x="598" y="36" width="137" height="58" rx="10" fill="#fff1ce" stroke="#97640f"/>
+            <text x="666" y="60" text-anchor="middle" font-weight="700">card_statements</text>
+            <text x="666" y="78" text-anchor="middle">summary only</text>
+
+            <rect x="750" y="36" width="100" height="58" rx="10" fill="#e1f2e6" stroke="#207447"/>
+            <text x="800" y="60" text-anchor="middle" font-weight="700">/bills</text>
+            <text x="800" y="78" text-anchor="middle">informational</text>
+
+            <rect x="560" y="170" width="170" height="50" rx="10" fill="#f6f8fc" stroke="#5d6b7a" stroke-dasharray="4 3"/>
+            <text x="645" y="191" text-anchor="middle" font-weight="700">quarantine</text>
+            <text x="645" y="208" text-anchor="middle">by UID, retried (5 / pass)</text>
+          </g>
+          <g stroke="#183153" stroke-width="1.6" fill="none" marker-end="url(#arr2)">
+            <line x1="144" y1="65" x2="158" y2="65"/>
+            <line x1="280" y1="65" x2="313" y2="65"/>
+            <line x1="440" y1="65" x2="453" y2="65"/>
+            <line x1="585" y1="65" x2="596" y2="65"/>
+            <line x1="735" y1="65" x2="748" y2="65"/>
+            <path d="M522 94 C 522 150, 560 170, 580 172"/>
+          </g>
+        </svg>
+        <figcaption style="font-size:13px; color:var(--muted);">Conceptual. Runs at the end of each Itaú pass with its own cursor and quarantine, so a failure here never rewinds the purchase cursor; the last run's status (<code class="inline">ingest_runs</code>, source <code class="inline">itau_statement</code>) is shown as a warning on <code class="inline">/bills</code>.</figcaption>
+      </figure>
+
+      <table>
+        <thead><tr><th>Path</th><th>Role</th></tr></thead>
+        <tbody>
+          <tr><td><code class="inline">src/ingest/ingest-statement.ts</code></td><td><code class="inline">runStatementIngest()</code>: retries up to 5 quarantined UIDs, then scans IMAP windows until 5 candidates were handled, the mailbox end, or 10 windows; saves the cursor only after insert or quarantine; writes an <code class="inline">ingest_runs</code> row (<code class="inline">Statements retained for review.</code> / <code class="inline">Statement synchronization failed.</code>).</td></tr>
+          <tr><td><code class="inline">src/ingest/statement-imap.ts</code></td><td>Read-only IMAP fetch on the configured mailbox (default <code class="inline">INBOX</code>); cursor key = SHA-256 of <code class="inline">visa-statement:</code> + mailbox key, so it never touches the purchase cursor.</td></tr>
+          <tr><td><code class="inline">src/ingest/itau-statement.ts</code></td><td>Pure: <code class="inline">isItauStatement</code> (sender + subject), <code class="inline">parseStatementItems</code> (fixed template, independent anchors, due date must repeat), <code class="inline">validStatementSummary</code>.</td></tr>
+          <tr><td><code class="inline">src/ingest/statement-pdf.ts</code></td><td><code class="inline">readStatementPdf()</code>: spawns the sandbox with env <code class="inline">NODE_ENV</code> only, <code class="inline">cwd /tmp</code>, stderr ignored, generic errors.</td></tr>
+          <tr><td><code class="inline">scripts/statement-worker.ts</code></td><td>Child process: ≤ 4 MiB input, ≤ 12 pages, ≤ 40,000 text items; PDF.js with eval, scripting, XFA and font loading off.</td></tr>
+          <tr><td><code class="inline">scripts/pdf-sandbox.c</code></td><td>Launcher: <code class="inline">RLIMIT_AS</code> 1.5 GiB, CPU 8/10 s, no core dumps, no file writes, 64 fds; <code class="inline">no_new_privs</code> + seccomp denying sockets and <code class="inline">io_uring_setup</code> (x86-64 / aarch64 only), then <code class="inline">execv</code>.</td></tr>
+          <tr><td><code class="inline">src/db/repository.ts</code></td><td><code class="inline">card_statements</code> table, <code class="inline">insertCardStatement</code> (same Message-ID with different data → <code class="inline">StatementConflictError</code>), <code class="inline">listCardStatements</code> (distinct summaries, max 120), <code class="inline">latestCardStatementRun</code>.</td></tr>
+          <tr><td><code class="inline">app/bills/page.tsx</code></td><td>“Visa statements” panel: statements due in the month shown, plus the last run's warning.</td></tr>
+        </tbody>
+      </table>
+      <div class="callout sec">
+        <h4>Why a sandbox</h4>
+        A PDF from an e-mail is untrusted input to a large parser. The worker gets no provider credentials (clean env), can read only itself and <code class="inline">pdfjs-dist</code> (Node permission model), cannot write files or open sockets, and is killed on time, CPU or output limits. Defense in depth, not a guarantee.
+      </div>
+      <ul>
+        <li><strong>Not stored:</strong> the PDF, attachment names, body text and statement lines.</li>
+        <li><strong>Limits:</strong> totals are printed figures, not reconciled against the lines; identical summaries from different cards collapse into one row on <code class="inline">/bills</code>. Only the Linux image runs it (the sandbox fails closed on other CPU architectures and needs Linux seccomp).</li>
+      </ul>
+    </section>
+
     <section class="card">
       <h2>Data ownership &amp; volumes</h2>
       <table>
         <tr><th>Location</th><th>Volume / file</th><th>Role</th></tr>
-        <tr><td>Mac, original dev</td><td><code class="inline">budgetspin_budgetspin-data</code></td><td>Historical records</td></tr>
-        <tr><td>Mac, renamed project</td><td><code class="inline">budgetspin-dev_budgetspin-data</code></td><td>May be seed-only</td></tr>
+        <tr><td>Workstation, original dev</td><td><code class="inline">budgetspin_budgetspin-data</code></td><td>Historical records</td></tr>
+        <tr><td>Workstation, renamed project</td><td><code class="inline">budgetspin-dev_budgetspin-data</code></td><td>May be seed-only</td></tr>
         <tr><td>Server, production</td><td><code class="inline">budgetspin-prod-data</code></td><td>Production database</td></tr>
       </table>
       <p>Backups and the dev→prod promotion procedure live in <a href="RUNBOOK.html">RUNBOOK</a>. The database is the one thing that can't be rebuilt — back up before destructive operations.</p>
@@ -336,28 +447,27 @@
         <li>Single instance behind Traefik; migrate-on-start is fine for one replica. Multi-instance would need migrations as a separate step (Phase 6).</li>
         <li>If ever exposed beyond Tailscale: add HTTPS, stricter headers, and 2FA (currently future work).</li>
       </ul>
-      <div class="callout sec">
-        <h4>Open improvement</h4>
-        The migration is hand-written idempotent SQL; <code class="inline">schema.ts</code> (Drizzle) is declared but disconnected from it. Migrating to Drizzle Kit versioned migrations is tracked as <a href="MEJORAS-APP.html">MEJ-001</a> (deferred to project close).
+      <div class="callout note">
+        <h4>Versioned migrations (<a href="MEJORAS-APP.html#mej-001">MEJ-001</a> · merged into local <code class="inline">main</code>, pending CI/server validation)</h4>
+        <code class="inline">migrate()</code> now delegates DDL and one-time backfills to <code class="inline">src/db/migrator.ts</code> and ordered TypeScript modules in <code class="inline">src/db/migrations/</code> (bundled directly into <code class="inline">migrate.mjs</code> with zero external <code class="inline">.sql</code> files). Transactional migrations use <code class="inline">BEGIN IMMEDIATE … COMMIT</code>, resumable migrations preserve OBS-012 chunked execution, SHA-256 checksums over each migration's declared <code class="inline">source</code> descriptor fail closed on drift (bundle integrity of helper code remains enforced by the immutable image), and <code class="inline">tests/migrations.test.ts</code> enforces bidirectional parity between <code class="inline">src/db/schema.ts</code> and SQLite. Operational inspection and recovery steps are in <a href="RUNBOOK.html#database-migrations-and-recovery">RUNBOOK</a>.
       </div>
     </section>
 
-    <section class="card">
-      <h2>Resume next — exact state as of 2026-06-23</h2>
-      <p>Phase 3 PR <a href="https://github.com/MateoDaneri/Budget-Spin/pull/15">#15</a> <strong>merged</strong> 2026-06-22 (the undici <code class="inline">CVE-2026-12151</code> risk acceptance in <code class="inline">.trivyignore-gate</code> unblocked the gate; SARIF/JSON reporting stayed unfiltered, evidence still visible). First-ever GHCR publish happened — private package, tagged by SHA. CI on <code class="inline">main</code> is green end to end.</p>
-      <div class="callout sec">
-        <h4>Live issue on <code class="inline">main</code> right now</h4>
-        A Dependabot PR (#18) bumped the Dockerfile's base image <code class="inline">node:24-slim → node:26-slim</code> and got merged without review catching that Node 26 is <em>Current</em>, not LTS (verified against endoflife.date: <code class="inline">isLts: false</code>, <code class="inline">ltsFrom: 2026-10-28</code>) — the same mistake explicitly rejected for Node 25 earlier in the project. <strong><code class="inline">main</code> is building production images on a non-LTS Node right now.</strong> The fix is ready but not yet merged — see below.
-      </div>
-      <ul>
-        <li><strong>Branch <code class="inline">chore/node-lts-discipline</code> (2 commits, pushed, no PR opened yet):</strong> reverts the Dockerfile to <code class="inline">node:24-slim</code> (freshly re-pulled digest — the old digest had gone stale); adds an <code class="inline">ignore</code> rule (<code class="inline">update-types: semver-major</code>) for the <code class="inline">node</code> dependency in the <code class="inline">docker</code> ecosystem of <code class="inline">dependabot.yml</code>, mirroring the manual-review discipline already used for npm majors (ESLint 10, TypeScript 6) but structurally this time; adds two new scheduled workflows: <code class="inline">node-lts-watch.yml</code> (monthly, queries endoflife.date, opens a tracking issue the day the watched major reaches LTS) and <code class="inline">repo-activity-watch.yml</code> (weekly, opens a tracking issue if no commit/PR/issue activity in ≥45 days — proactive, because GitHub auto-disables scheduled workflows after 60 days of inactivity and a cron run itself does not count as activity).</li>
-        <li><strong>Next action:</strong> open the PR for <code class="inline">chore/node-lts-discipline</code> against <code class="inline">main</code>, confirm CI green (image job rebuilds on node:24-slim, gate should pass — same undici acceptance still applies), then merge.</li>
-        <li><strong>Separately open, NOT part of this branch:</strong> Dependabot PR <a href="https://github.com/MateoDaneri/Budget-Spin/pull/20">#20</a> bumps <code class="inline">@types/node</code> 24.12.4 → 26.0.0 — same Current-vs-LTS class of mistake on the npm side. Mateo is closing it manually.</li>
-        <li><strong>Still pending from Phase 3 (not done):</strong> the <code class="inline">image</code> job is <strong>not yet</strong> a required check in branch protection — only the original 3 verification jobs are required. Add it once confident in its stability (it can only be added after it has run at least once, which it now has).</li>
-        <li><strong>Still deferred, undecided:</strong> whether to add <code class="inline">scanners: vuln</code> to the gate step to exclude Trivy's secret scanning from the image gate (gitleaks already covers secrets at the source) — raised mid-Phase-3, never applied.</li>
-      </ul>
+    <section class="card" id="pending">
+      <h2>Pending GitHub settings &amp; open decisions</h2>
+      <p>The node LTS discipline is merged on <code class="inline">main</code>: the Dockerfile pins <code class="inline">node:24-slim@sha256:6f7b03f…</code> on both stages; <code class="inline">.github/dependabot.yml</code> ignores <code class="inline">version-update:semver-major</code> for <code class="inline">node</code> in the <code class="inline">docker</code> ecosystem; and the scheduled workflows <code class="inline">node-lts-watch.yml</code> (monthly) and <code class="inline">repo-activity-watch.yml</code> (weekly) are in <code class="inline">.github/workflows/</code>. What remains is outside the code and was not checked against GitHub in this pass (last recorded state):</p>
+      <table>
+        <thead><tr><th>Item</th><th>Where it lives</th><th>State</th></tr></thead>
+        <tbody>
+          <tr><td>Make the <code class="inline">image</code> job a required check in the <code class="inline">protect-main</code> ruleset (today the 3 original verification jobs are)</td><td>GitHub Settings → Rules</td><td><span class="badge next">Pending</span> Phase 3 follow-up</td></tr>
+          <tr><td>Dependabot Malware alerts</td><td>GitHub Settings → Code security</td><td><span class="badge next">Pending</span> Phase 1 follow-up in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a></td></tr>
+          <tr><td>Native Secret scanning + push protection</td><td>GitHub Settings → Code security</td><td><span class="badge next">Pending</span> Phase 1 follow-up in <a href="DEPLOY-ROADMAP.html">DEPLOY-ROADMAP</a></td></tr>
+          <tr><td><code class="inline">scanners: vuln</code> on the Trivy gate step, to leave secrets to gitleaks</td><td><code class="inline">.github/workflows/ci.yml</code></td><td><span class="badge next">Undecided</span> not applied (no <code class="inline">scanners:</code> input in <code class="inline">ci.yml</code>)</td></tr>
+        </tbody>
+      </table>
     </section>
-  </main>
+<section id="payment-profiles"><h2>Payment profiles and bill allocations</h2><p><code>/bills</code> manages <code>payment_profiles</code>: a user-owned bill, name, confirmed/provisional status, active flag and up to eight alternative rules. Rules compare exact normalized merchant descriptors or a destination&#x27;s last 3–4 digits plus explicit bank alias and currency. Amount and the owner&#x27;s card do not identify a payee. Generic Itaú Pagos network notices are excluded from merchant matching. Own destinations are excluded using contacts.</p><p><code>bill_payment_links</code> ties one transaction to a bill/month and profile. The user explicitly chooses the period. Linking requires an active confirmed profile, an eligible owned transaction and no matching active profile for another bill, including provisional profiles. One transaction can appear in only one link; one bill/month has at most one link. The operation is atomic and preserves an existing manual paid timestamp. No amounts, accounting totals or transaction review states change. Unlinking preserves the paid checklist; unpaying cascades to its link. Editing rules or deactivating a profile preserves earlier allocations. Changing the bill of a linked profile requires unlinking first. A discarded linked notice remains visible with a review warning.</p><p>Profile management includes archived bills without reactivating them. Previously reviewed personal mappings are imported once with <code>scripts/import-payment-profiles.ts</code>; values stay outside Git. The private JSON is an input to that command, not a runtime data source. Import retries do not overwrite edits or restore deactivated profiles. Operations and verification: <a href="RUNBOOK.html#payment-profiles">RUNBOOK.html#payment-profiles</a>.</p></section>
+  <p>Import collision rule: an existing bill/profile name is reused only when its status and normalized rules agree with the reviewed draft. Different rules or statuses fail the complete transaction without marking success.</p></main>
 
   <footer>
     BudgetSpin project handoff. Human-readable context. Agent-readable mirror: <code>HANDOFF.md</code> — keep both in sync.

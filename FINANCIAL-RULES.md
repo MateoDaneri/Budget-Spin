@@ -273,3 +273,11 @@ printed totals are not independently reconstructed from the statement lines;
 those lines and the PDF are not persisted. Identical summaries are grouped for
 display, so distinct cards with identical summaries cannot be distinguished;
 each source email remains idempotent by Message-ID.
+
+## Payment identity and explicit bill allocation
+
+A payment profile recognizes a service using exact merchant text, or destination digits plus explicit bank alias and currency. It does not infer identity from equal amounts, the owner's card, or a collection network. Last digits are partial identifiers and can collide. Overlapping active profiles for different bills prevent allocation, even if one is provisional. Own accounts, discarded notices, refunds, zero amounts and incoming transfers are ineligible.
+
+Recognition is separate from settlement. The owner confirms a profile and explicitly links an eligible transaction to a bill month, which may differ from the transaction month. A larger payment does not allocate multiple installments. Each transaction can support one bill/month; each bill/month has one transaction link. Split payments are not implemented. Linking preserves an existing paid timestamp; no financial ledger values or review statuses change. Existing spending and balance rules continue to count the source transaction exactly as before. A transfer still follows the existing transfer accounting rules; linking it does not convert it into a purchase or adjustment.
+
+Unlink removes the association but preserves the paid checkbox. Marking unpaid removes the checklist payment and cascades its link. Profile edits and deactivation preserve prior links. A linked notice discarded later is flagged for review; the app does not silently unpay it. Archived bills stay archived. Provisional profiles may display matching charges, but cannot settle a bill.

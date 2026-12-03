@@ -20,3 +20,7 @@ coverage/
 # Local-only agent/personal context (never shared; no PII in the repo).
 CLAUDE.local.md
 .llm/
+
+# Private trigger token for the scheduler sidecars (scripts/install-ingest-token.py).
+.ingest-token
+.ingest-token.*

@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { archiveBillAction, saveBillAction, setBillPaidAction } from "@/src/actions/bills";
 import { formErrorMessage } from "@/src/actions/error-codes";
-import { latestCardStatementRun, listBillPayments, listBills, listCardPayments, listCardStatements, listCurrencies, listTransactions, type Currency } from "@/src/db/repository";
-import { billsForMonth, suggestedPayment, type BillRow, type PaymentCandidate } from "@/src/finance/bills";
+import { latestCardStatementRun, listBillPayments, listBills, listContacts, listCardPayments, listCardStatements, listCurrencies, listTransactions, type Currency } from "@/src/db/repository";
+import { billsForMonth, type BillRow } from "@/src/finance/bills";
+import { listBillPaymentLinks, listPaymentProfiles } from "@/src/db/payment-profiles";
+import { PaymentProfiles } from "./PaymentProfiles";
 import { addMonths, currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
 import { formatMoney, minorToInputValue } from "@/src/finance/money";
 
@@ -20,11 +22,12 @@ export default async function BillsPage({ searchParams }: Props) {
   // Fixed message per known code; the query value itself is never rendered.
   const errorMessage = formErrorMessage(params.error);
   const currencies = listCurrencies();
-  const rows = billsForMonth(month, listBills(), listBillPayments(month));
+  const bills = listBills();
+  const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
+  const profiles = listPaymentProfiles();
+  const links = listBillPaymentLinks();
+  const rows = billsForMonth(month, bills, listBillPayments(month));
   const paidCount = rows.filter((row) => row.paidAt).length;
-  const itauPagos: PaymentCandidate[] = listTransactions(Number.MAX_SAFE_INTEGER)
-    .filter((txn) => txn.isBillPayment && txn.status !== "discarded" && txn.txnDate.startsWith(month))
-    .map((txn) => ({ date: txn.txnDate, currencyCode: txn.currencyCode, amountMinor: txn.amountMinor }));
   const cardPaidOn = listCardPayments(month).map((paidAt) => shortDate(paidAt));
   const statements = listCardStatements().filter((statement) => statement.dueDate.startsWith(month));
   const statementRun = latestCardStatementRun();
@@ -48,6 +51,8 @@ export default async function BillsPage({ searchParams }: Props) {
 
       {errorMessage ? <div className="alert" role="alert">{errorMessage}</div> : null}
 
+      <p><a href="#payment-profiles">Manage payment profiles</a></p>
+
       <section className="panel" aria-labelledby="visa-statements-title">
         <h2 id="visa-statements-title">Visa statements</h2>
         <p className="muted">Statements due this month. The issue month identifies the statement; the document does not provide a verified period range. Totals are informational and do not create expenses, payments or balances. Identical summaries are grouped, so different cards with the same figures cannot be distinguished.</p>
@@ -64,11 +69,13 @@ export default async function BillsPage({ searchParams }: Props) {
         ) : (
           <ul className="bill-list">
             {rows.map((row) => (
-              <BillItem key={row.id} row={row} month={month} currencies={currencies} suggestion={suggestedPayment(row, month, itauPagos)} />
+              <BillItem key={row.id} row={row} month={month} currencies={currencies} linkedTransactionId={links.find((link) => link.billId === row.id && link.month === month)?.transactionId} />
             ))}
           </ul>
         )}
       </div>
+
+      <PaymentProfiles bills={bills} profiles={profiles} transactions={transactions} contacts={listContacts()} currencies={currencies} links={links} month={month} />
 
       <details className="create-panel">
         <summary className="button">Add bill</summary>
@@ -90,7 +97,7 @@ function shortDate(iso: string) {
   return new Intl.DateTimeFormat("en", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(iso));
 }
 
-function BillItem({ row, month, currencies, suggestion }: { row: BillRow; month: string; currencies: Currency[]; suggestion: PaymentCandidate | null }) {
+function BillItem({ row, month, currencies, linkedTransactionId }: { row: BillRow; month: string; currencies: Currency[]; linkedTransactionId?: number }) {
   const currency = currencies.find((item) => item.code === row.currencyCode);
   const amount = row.amountMinor !== null && currency ? formatMoney(row.amountMinor, currency) : null;
   const paidOn = row.paidAt ? new Intl.DateTimeFormat("en", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(row.paidAt)) : null;
@@ -110,16 +117,7 @@ function BillItem({ row, month, currencies, suggestion }: { row: BillRow; month:
       <span className="bill-name" id={labelId}>{row.name}</span>
       <span className="bill-meta">{row.dueDay ? `day ${row.dueDay}` : ""}</span>
       <span className="bill-amount">{amount ?? "—"}</span>
-      {suggestion ? (
-        <form action={setBillPaidAction} className="bill-meta">
-          <input type="hidden" name="id" value={row.id} />
-          <input type="hidden" name="month" value={month} />
-          <input type="hidden" name="paid" value="yes" />
-          <button type="submit" className="link-button" aria-describedby={labelId}>Itaú Pagos {shortDate(suggestion.date)}? Mark paid</button>
-        </form>
-      ) : (
-        <span className="bill-meta">{paidOn ? `paid ${paidOn}` : ""}</span>
-      )}
+      <span className="bill-meta">{paidOn ? `paid ${paidOn}` : ""}{linkedTransactionId ? <a href="#payment-profiles"> · payment #{linkedTransactionId}</a> : null}</span>
       {row.isActive ? (
         <details className="bill-edit">
           <summary aria-label={`Edit ${row.name}`}>Edit</summary>

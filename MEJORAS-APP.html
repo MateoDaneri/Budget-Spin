@@ -132,9 +132,11 @@
           <span class="tag area">Capa de datos · migraciones</span>
           <span class="tag prio-med">Prioridad media</span>
           <span class="tag when">Al final del proyecto</span>
+          <span class="tag partial">Resuelta en rama · pendiente CI/servidor</span>
         </div>
         <h2>Migrar a migraciones versionadas con Drizzle Kit</h2>
-        <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/db/repository.ts</code> (<code class="inline">migrate()</code>), <code class="inline">src/db/schema.ts</code></p>
+        <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/db/migrator.ts</code>, <code class="inline">src/db/migrations/*</code>, <code class="inline">src/db/repository.ts</code> (<code class="inline">migrate()</code>), <code class="inline">src/db/migrate.ts</code>, <code class="inline">src/db/schema.ts</code></p>
+        <p class="status-note partial">Estado: resuelta e integrada en <code class="inline">main</code> local (2026-12-03), pendiente de push, validación en CI (<code class="inline">lint</code>, <code class="inline">typecheck</code>, <code class="inline">test</code>, <code class="inline">build</code>) y ensayo sobre copia de producción antes de desplegar. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -173,6 +175,17 @@
         <h3>Cuándo</h3>
         <p>Al final del proyecto, junto con los otros TODOs de cierre (p. ej. migración a Renovate). No es parte de la Fase 2 (imagen hardened).</p>
       </section>
+
+      <div class="callout resolved">
+        <h4>Resolución (en <code class="inline">main</code> local, pendiente CI/servidor)</h4>
+        <ul style="margin-bottom:0;">
+          <li><strong>Diseño sin <code class="inline">drizzle-kit</code> ni <code class="inline">.sql</code> sueltos:</strong> la imagen de producción bundlea <code class="inline">src/db/migrate.ts</code> en un único <code class="inline">migrate.mjs</code> con <code class="inline">esbuild</code> y no incluye <code class="inline">src/</code> ni archivos <code class="inline">.sql</code> en disco (menor superficie y sin scripts sueltos manipulables). En lugar de sumar dependencias externas, se implementó un ejecutor versionado en TypeScript (<code class="inline">src/db/migrator.ts</code>) con módulos ordenados y append-only en <code class="inline">src/db/migrations/</code> (<code class="inline">0001_baseline_tables</code>, <code class="inline">0002_legacy_column_convergence</code>, <code class="inline">0003_payment_method_backfill</code>).</li>
+          <li><strong>Integridad y atomicidad:</strong> <code class="inline">schema_migrations</code> registra <code class="inline">(name, applied_at, checksum)</code> con SHA-256 (<code class="inline">node:crypto</code>) del descriptor canónico declarado de cada migración (<code class="inline">migration.source</code>, su SQL o pasos declarativos); si ese descriptor o el ledger guardado difieren, el arranque falla cerrado (<code class="inline">MigrationChecksumError</code>). El checksum cubre únicamente <code class="inline">migration.source</code> y no hashea código auxiliar de TypeScript fuera de él (la integridad del bundle completo recae en la imagen inmutable). Las migraciones transaccionales corren en <code class="inline">BEGIN IMMEDIATE … COMMIT</code> con rollback limpio ante error; los pasos <code class="inline">resumable</code> preservan el backfill por lotes de <code class="inline">payment_method_backfill</code> exigido por <a href="BITACORA-OBSTACULOS.html#obs-012">BITACORA OBS-012</a>. Procedimiento operativo y recuperación en <a href="RUNBOOK.html#database-migrations-and-recovery">RUNBOOK</a>.</li>
+          <li><strong>Compatibilidad hacia atrás y rollback de imagen:</strong> bases existentes con <code class="inline">schema_migrations(name, applied_at)</code> y la marca <code class="inline">payment_method_backfill</code> agregan <code class="inline">checksum TEXT</code> en sitio sin alterar esa fila ni re-ejecutar el backfill; filas futuras desconocidas por una imagen anterior se conservan para permitir rollbacks.</li>
+          <li><strong>Evidencia operativa:</strong> <code class="inline">src/db/migrator.ts</code> exporta <code class="inline">listAppliedMigrations()</code> y <code class="inline">getSchemaVersion()</code>, y <code class="inline">src/db/migrate.ts</code> imprime la versión de esquema y el ledger aplicado en el log de arranque.</li>
+          <li><strong>Paridad verificada con <code class="inline">src/db/schema.ts</code>:</strong> <code class="inline">src/db/schema.ts</code> describe las 29 tablas completas (columnas, tipos, defaults, claves primarias, claves foráneas, índices únicos y expresiones <code class="inline">CHECK</code>). <code class="inline">tests/migrations.test.ts</code> verifica en ambas direcciones <code class="inline">getTableConfig</code> (<code class="inline">drizzle-orm/sqlite-core</code>) contra <code class="inline">sqlite_master</code> y <code class="inline">PRAGMA</code>, además de idempotencia, upgrade de DB heredada, backfill, drift de checksum, rollback transaccional y cambio de <code class="inline">DATABASE_PATH</code>.</li>
+        </ul>
+      </div>
     </article>
 
     <div class="howto">
@@ -191,7 +204,7 @@
         </div>
         <h2>Autenticar el remitente de los avisos del banco</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/ingest/itau-parser.ts</code> (<code class="inline">isItauAviso</code>), <code class="inline">src/ingest/itau-transfer.ts</code> (<code class="inline">isItauTransfer</code>), <code class="inline">src/ingest/imap.ts</code></p>
-        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El texto de abajo queda como historia del hallazgo.</p>
+        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (<code class="inline">ITAU_IMAP_SENDER_AUTH_MODE=enforce</code>) está integrado en <code class="inline">main</code> local (pendiente de push, CI/servidor y despliegue); por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -238,7 +251,17 @@
           <li>No bloquea, no manda a cuarentena y no cambia totales: el gasto observado es el mismo con o sin veredicto.</li>
           <li><code class="inline">/transactions</code> muestra <em>Sender check failed</em> (<code class="inline">fail</code>) o <em>Sender unverified</em> (<code class="inline">none</code>) por fila, y un contador <em>N pending unverified</em> en la cabecera. Nada para <code class="inline">pass</code> ni para filas antiguas.</li>
           <li>Tests: <code class="inline">tests/sender-auth.test.ts</code> (parser, alineación, selección del encabezado) y <code class="inline">tests/ingest-itau.test.ts</code> (veredicto guardado, encabezado inferior falsificado, gasto observado sin cambios).</li>
-          <li>Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si los que fallan van a cuarentena con un motivo nuevo (p. ej. <code class="inline">unauthenticated</code>).</li>
+          <li>Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si se activa el modo de bloqueo (abajo).</li>
+        </ul>
+      </div>
+
+      <div class="callout partial">
+        <h4>Implementado (modo de bloqueo opcional, integrado en <code class="inline">main</code> local, pendiente CI/despliegue)</h4>
+        <ul style="margin-bottom:0;">
+          <li><code class="inline">ITAU_IMAP_SENDER_AUTH_MODE</code> (<code class="inline">readSenderAuthMode</code> en <code class="inline">src/ingest/sender-auth.ts</code>): sin definir o vacía = <code class="inline">observe</code> (lo de arriba, sin cambios); <code class="inline">enforce</code> = bloqueo. Se ignoran espacios y mayúsculas. Cualquier otro valor (p. ej. <code class="inline">enforced</code>) hace fallar la pasada antes de descargar correo y registra una fila con <code class="inline">status = 'error'</code> en <code class="inline">ingest_runs</code>: un error de tipeo no puede dejar el control más débil de lo pedido sin que se note.</li>
+          <li>Con <code class="inline">enforce</code>, todo candidato (compra, transferencia, pago de servicios y pago de tarjeta) cuyo veredicto no sea <code class="inline">pass</code> va a la cuarentena con el motivo nuevo <code class="inline">unauthenticated</code> antes de parsearlo o insertarlo: no entra en el gasto observado ni en los pagos de tarjeta. El correo que no es un aviso del banco se sigue ignorando sin cuarentena.</li>
+          <li>Lo retenido se reintenta en cada pasada como el resto de la cuarentena: sigue retenido mientras el modo sea <code class="inline">enforce</code> y se importa si se vuelve a <code class="inline">observe</code>.</li>
+          <li>Tests: <code class="inline">tests/sender-auth.test.ts</code> (lectura del modo, valor inválido) y <code class="inline">tests/ingest-itau.test.ts</code> (<code class="inline">observe</code> igual que antes, <code class="inline">fail</code>/<code class="inline">none</code> a cuarentena con <code class="inline">unauthenticated</code>, <code class="inline">pass</code> importado, los cuatro tipos de aviso, reintento, gasto observado).</li>
         </ul>
       </div>
     </article>
@@ -347,9 +370,11 @@
           <span class="tag area">Operación · schedulers</span>
           <span class="tag prio-med">Prioridad media</span>
           <span class="tag when">Al final del proyecto</span>
+          <span class="tag done">Resuelta · en rama, sin desplegar</span>
         </div>
         <h2>Un solo camino para activar los schedulers</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">docker-compose.prod.yml</code> (perfiles <code class="inline">ingest</code> y <code class="inline">splitwise-ingest</code>), <code class="inline">scripts/activate-sync.py</code>, <code class="inline">src/ingest/trigger-token.ts</code></p>
+        <p class="status-note">Estado: resuelta e integrada en <code class="inline">main</code> local el 2026-12-03; pendiente de push, CI/servidor y despliegue. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -386,6 +411,18 @@
         <h3>Cuándo</h3>
         <p>Antes del primer despliegue de la rama, si es posible; si no, al final del proyecto.</p>
       </section>
+
+      <div class="callout resolved">
+        <h4>Resolución</h4>
+        <ul style="margin-bottom:0;">
+          <li>Un solo camino: los perfiles de Compose <code class="inline">ingest</code> y <code class="inline">splitwise-ingest</code> en <code class="inline">docker-compose.prod.yml</code> (que fija <code class="inline">name: budget-spin</code> para mantener estable la identidad del contenedor <code class="inline">budget-spin-app-1</code> independientemente del nombre del directorio de despliegue). Se retiraron <code class="inline">scripts/activate-sync.py</code> y su test.</li>
+          <li>Endurecimiento del script llevado a ambos servicios: <code class="inline">user: "1000:1000"</code>, <code class="inline">read_only</code>, <code class="inline">cap_drop: [ALL]</code>, <code class="inline">no-new-privileges</code>, <code class="inline">pids_limit: 64</code>, imagen de curl fijada por digest, solo la red <code class="inline">ingest-internal</code> (<code class="inline">internal: true</code>: aísla los schedulers del egreso externo y de la red <code class="inline">proxy</code>; los pares internos en <code class="inline">ingest-internal</code> sí pueden alcanzarse entre sí), sin el volumen de datos.</li>
+          <li>El token ya no es variable de entorno de los schedulers (no aparece en <code class="inline">docker inspect</code>): es un archivo privado del host (<code class="inline">${INGEST_TOKEN_FILE:-./.ingest-token}</code>, modo 0600, uid 1000) montado de solo lectura en <code class="inline">/run/ingest-token</code> con <code class="inline">create_host_path: false</code>; se relee en cada pasada y llega a curl por stdin (<code class="inline">printf | curl -K -</code>), nunca en argv. Sin el archivo, el <code class="inline">up -d</code> base sigue arrancando solo la app.</li>
+          <li><code class="inline">scripts/install-ingest-token.py</code> apunta por defecto a <code class="inline">budget-spin-app-1</code> (ajustable con <code class="inline">BUDGETSPIN_APP_CONTAINER</code>), resuelve la ruta del host con precedencia <code class="inline">--token-file</code> &gt; <code class="inline">INGEST_TOKEN_FILE</code> (env) &gt; <code class="inline">.env.production</code> &gt; <code class="inline">./.ingest-token</code> —rechazando un <code class="inline">INGEST_TOKEN_FILE=""</code> exportado vacío si <code class="inline">.env.production</code> define una ruta no vacía para no divergir silenciosamente de Compose— y rechaza rutas personalizadas dentro del checkout del repositorio (salvo <code class="inline">.ingest-token</code> / <code class="inline">.ingest-token.*</code> en la raíz) para evitar filtraciones a Git o al contexto de build de Docker. Serializa ejecuciones concurrentes con un lock exclusivo único a nivel de app (<code class="inline">~/.local/share/budgetspin/install-token.lock</code>, directorio 0700 / archivo 0600, <code class="inline">O_NOFOLLOW</code>, configurable vía <code class="inline">BUDGETSPIN_INSTALL_LOCK_FILE</code>) independiente de <code class="inline">--token-file</code>, prepara primero el archivo temporal del host (0600) antes de tocar la app, instala <code class="inline">/app/data/ingest-token</code> vía stdin de <code class="inline">docker exec</code> (como usuario <code class="inline">node</code>), commitea el archivo del host atómicamente con <code class="inline">os.replace</code> y ejecuta rollback best-effort en <code class="inline">/app/data/ingest-token</code> si falla el reemplazo en host. Si el <code class="inline">docker exec</code> de instalación falla o vence el timeout, ejecuta una sonda best-effort de reconciliación (comparación en tiempo constante por stdin) para verificar si <code class="inline">/app/data/ingest-token</code> quedó con el token nuevo: lo elimina automáticamente si no se usó <code class="inline">--replace</code>, restaura el anterior si se capturó, o emite un <code class="inline">WARNING</code> explícito con el comando exacto de re-ejecución <code class="inline">--replace</code> cuando los bytes previos son desconocidos o la sonda falla. Se niega con permisos amplios, sin <code class="inline">--replace</code> si ya existe, o si la app tiene <code class="inline">INGEST_TOKEN</code>; solo usa <code class="inline">docker inspect</code> y <code class="inline">docker exec</code> (no crea contenedores ni redes).</li>
+          <li><code class="inline">triggerToken()</code> abre el archivo con <code class="inline">O_NOFOLLOW | O_NONBLOCK</code>, valida sobre el descriptor que sea un archivo regular solo del propietario (<code class="inline">mode &amp; 0o077 === 0</code>, recomendado <code class="inline">0600</code>) y acota la lectura a 512 bytes (rechaza archivos mayores). <code class="inline">INGEST_TOKEN</code> sigue teniendo precedencia solo como override heredado (tests e instalaciones viejas).</li>
+          <li>Tests: <code class="inline">tests/operational/test_compose_schedulers.py</code> (texto del Compose incluido <code class="inline">name: budget-spin</code>, config resuelta con <code class="inline">docker compose config</code> si está disponible, invariantes del instalador, override <code class="inline">BUDGETSPIN_APP_CONTAINER</code>, lock app-scoped entre destinos distintos, precedencia <code class="inline">.env.production</code> y rechazo de <code class="inline">INGEST_TOKEN_FILE=""</code> ambiguo, resguardo de checkout, reconciliación ante fallo/timeout de <code class="inline">docker exec</code> y rollback; correr con <code class="inline">python3 -m unittest discover -s tests/operational -v</code>, ya que <code class="inline">ci.yml</code> solo ejecuta <code class="inline">npm test</code>) y <code class="inline">tests/trigger-token.test.ts</code> (casos de archivo, incluyendo rechazo &gt; 512 bytes).</li>
+        </ul>
+      </div>
     </article>
 
     <!-- ====================== MEJORA #6 ====================== -->
@@ -502,6 +539,17 @@
           <li>Formularios: <code class="inline">missing-field</code>, <code class="inline">invalid-number</code>, <code class="inline">invalid-option</code>, <code class="inline">unknown-currency</code>, <code class="inline">invalid-amount</code>, <code class="inline">invalid-fx-rate</code>, <code class="inline">invalid-recurrence</code>, <code class="inline">general-family-locked</code>. Login: <code class="inline">invalid-credentials</code> (el mismo para usuario inexistente y contraseña incorrecta), <code class="inline">missing-field</code>, <code class="inline">password-mismatch</code>, <code class="inline">weak-password</code>, <code class="inline">setup-failed</code>.</li>
           <li>Gastos, ingresos, planes y login traducen el código con <code class="inline">formErrorMessage</code> / <code class="inline">loginErrorMessage</code>; un valor desconocido muestra un genérico y el parámetro nunca se renderiza. Categorías recibe el código pero no lo muestra (igual que antes).</li>
           <li>Tests: <code class="inline">tests/error-codes.test.ts</code> (mapa, texto armado nunca reflejado, acciones que redirigen con código).</li>
+        </ul>
+      </div>
+
+      <div class="callout resolved">
+        <h4>Completado (integrado en <code class="inline">main</code> local, pendiente CI/despliegue)</h4>
+        <ul style="margin-bottom:0;">
+          <li>Categorías y Setup ahora muestran el mensaje fijo de <code class="inline">formErrorMessage</code> (mismo patrón que gastos y facturas); el parámetro nunca se renderiza.</li>
+          <li><code class="inline">saveCurrencySettingsAction</code> (Setup) valida antes de escribir, pasa por <code class="inline">try/catch</code> y redirige con código: <code class="inline">invalid-currency-code</code> (código distinto de tres letras A–Z), <code class="inline">invalid-minor-unit</code> (no es un entero de 0 a 6), <code class="inline">invalid-currency-details</code> (nombre de más de 64 caracteres o símbolo de más de 8), <code class="inline">currency-exists</code> (intento de redefinir una moneda existente), <code class="inline">unknown-currency</code> (moneda base inexistente), <code class="inline">missing-field</code>; cualquier otro error, <code class="inline">unexpected</code>. En el repositorio, <code class="inline">saveCurrency</code> rechaza cambios de <code class="inline">minor_unit</code> en monedas existentes y <code class="inline">setBaseCurrency</code> verifica existencia de la moneda dentro de <code class="inline">BEGIN IMMEDIATE</code> / <code class="inline">COMMIT</code> / <code class="inline">ROLLBACK</code>.</li>
+          <li>Las acciones de ítems de plan leen <code class="inline">planId</code> dentro del <code class="inline">try</code>: un <code class="inline">planId</code> inválido redirige con <code class="inline">invalid-number</code> en vez de lanzar sin manejo.</li>
+          <li>Todas las acciones protegidas de <code class="inline">src/actions/forms.ts</code> verifican la sesión (<code class="inline">getCurrentSession()</code>, si no hay, <code class="inline">/login</code>) como ya hacían las demás acciones protegidas: defensa en profundidad por si el proxy se saltea o cambia su <code class="inline">matcher</code>.</li>
+          <li>Tests: <code class="inline">tests/error-codes.test.ts</code> (las 15 acciones sin sesión no escriben nada, Setup, <code class="inline">planId</code> inválido) y <code class="inline">tests/currency-settings.test.ts</code> (SQLite real: moneda base desconocida y precisión inmutable).</li>
         </ul>
       </div>
     </article>

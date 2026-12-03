@@ -1,0 +1,19 @@
+import { baselineTables } from "./0001_baseline_tables";
+import { legacyColumnConvergence } from "./0002_legacy_column_convergence";
+import { paymentMethodBackfill } from "./0003_payment_method_backfill";
+import { paymentProfilesMigration } from "./0004_payment_profiles";
+import type { Migration } from "./types";
+
+/**
+ * The ordered migration registry. Append only: a new schema change is a new
+ * module with the next version; a released entry is never edited, reordered or
+ * removed (its checksum is verified on every start).
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  baselineTables,
+  legacyColumnConvergence,
+  paymentMethodBackfill,
+  paymentProfilesMigration
+];
+
+export type { Migration } from "./types";

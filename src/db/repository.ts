@@ -1,5 +1,6 @@
 import { validStatementSummary } from '@/src/ingest/itau-statement';
 import { getDb } from "./client";
+import { runMigrations } from "./migrator";
 import { merchantKey } from "../finance/merchant-key";
 import { isSenderAuthVerdict, type SenderAuthVerdict } from "../ingest/sender-auth";
 import type { PaymentMethod } from "../ingest/itau-parser";
@@ -142,361 +143,28 @@ export type Transaction = {
   senderAuth: SenderAuthVerdict | null;
 };
 
+/**
+ * Brings the database to the current schema and seeds defaults. Safe to call on
+ * every request and on every start (migrate.mjs runs it before the server).
+ *
+ * 1. Versioned migrations (src/db/migrator.ts): each one runs once, in order,
+ *    and is recorded with its checksum in schema_migrations.
+ * 2. Convergence steps below: idempotent data fixes that run on every call
+ *    because their input can appear at any time (a legacy user row, a purchase
+ *    without category, a recurring expense without group). They change nothing
+ *    when there is nothing to fix.
+ */
 export function migrate() {
   const db = getDb();
+  runMigrations(db);
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      display_name TEXT NOT NULL,
-      username TEXT,
-      password_hash TEXT,
-      password_salt TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS currencies (
-      code TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      symbol TEXT NOT NULL,
-      minor_unit INTEGER NOT NULL,
-      is_base INTEGER NOT NULL DEFAULT 0 CHECK (is_base IN (0, 1))
-    );
-
-    CREATE TABLE IF NOT EXISTS categories (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS expense_groups (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS income_items (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      description TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
-      fx_rate_to_base REAL,
-      frequency TEXT NOT NULL DEFAULT 'monthly' CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom')),
-      custom_interval INTEGER CHECK (custom_interval IS NULL OR custom_interval > 0),
-      custom_unit TEXT CHECK (custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years')),
-      custom_anchor TEXT CHECK (custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week')),
-      custom_day_of_month INTEGER CHECK (custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31),
-      custom_day_of_week INTEGER CHECK (custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6),
-      start_date TEXT NOT NULL DEFAULT '1970-01-01',
-      end_date TEXT,
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS recurring_expenses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      group_id INTEGER REFERENCES expense_groups(id),
-      description TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
-      fx_rate_to_base REAL,
-      frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom')),
-      custom_interval INTEGER CHECK (custom_interval IS NULL OR custom_interval > 0),
-      custom_unit TEXT CHECK (custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years')),
-      custom_anchor TEXT CHECK (custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week')),
-      custom_day_of_month INTEGER CHECK (custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31),
-      custom_day_of_week INTEGER CHECK (custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6),
-      is_optional INTEGER NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1)),
-      start_date TEXT NOT NULL,
-      end_date TEXT,
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS monthly_snapshots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      month TEXT NOT NULL,
-      total_income_base_minor INTEGER NOT NULL,
-      total_expense_base_minor INTEGER NOT NULL,
-      net_base_minor INTEGER NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE(user_id, month)
-    );
-
-    CREATE TABLE IF NOT EXISTS financial_plans (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      target_date TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      target_amount_minor INTEGER NOT NULL CHECK (target_amount_minor >= 0),
-      fx_rate_to_base REAL,
-      notes TEXT,
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS plan_items (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      plan_id INTEGER NOT NULL REFERENCES financial_plans(id) ON DELETE CASCADE,
-      description TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
-      fx_rate_to_base REAL,
-      is_done INTEGER NOT NULL DEFAULT 0 CHECK (is_done IN (0, 1)),
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS transactions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      txn_date TEXT NOT NULL,
-      description TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
-      category_id INTEGER REFERENCES categories(id),
-      card_network TEXT,
-      card_last4 TEXT,
-      source TEXT NOT NULL DEFAULT 'itau_email',
-      message_id TEXT,
-      raw_excerpt TEXT,
-      status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'pending')),
-      created_at TEXT NOT NULL
-    );
-
-    -- Idempotency: the email Message-ID is unique per notification, so re-processing
-    -- the same mail (poll overlap, retry) cannot insert a duplicate. A content hash is
-    -- deliberately NOT used as the unique key: two identical purchases (same merchant,
-    -- amount and day) are distinct transactions and must both be kept.
-    CREATE UNIQUE INDEX IF NOT EXISTS transactions_user_message_idx
-      ON transactions(user_id, message_id);
-
-    CREATE TABLE IF NOT EXISTS transaction_reviews (
-      transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
-      decision TEXT NOT NULL CHECK (decision IN ('confirmed', 'discarded')),
-      reviewed_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS ingest_cursors (
-      mailbox_key TEXT PRIMARY KEY,
-      uid_validity TEXT NOT NULL,
-      last_uid INTEGER NOT NULL CHECK (last_uid >= 0)
-    );
-
-    CREATE TABLE IF NOT EXISTS ingest_runs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      source TEXT NOT NULL,
-      started_at TEXT NOT NULL,
-      finished_at TEXT,
-      messages_seen INTEGER NOT NULL DEFAULT 0,
-      inserted INTEGER NOT NULL DEFAULT 0,
-      skipped INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL CHECK (status IN ('ok', 'error')),
-      error TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS import_pair_exclusions (
-      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-      account_id INTEGER NOT NULL,
-      expense_id INTEGER NOT NULL,
-      PRIMARY KEY (transaction_id, account_id, expense_id)
-    );
-
-    -- Pairs the owner confirmed by hand (MEJ-003). One confirmation per bank purchase and
-    -- per Splitwise expense; the unique indexes enforce it even if a check is bypassed.
-    CREATE TABLE IF NOT EXISTS import_pair_confirmations (
-      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-      account_id INTEGER NOT NULL,
-      expense_id INTEGER NOT NULL,
-      PRIMARY KEY (transaction_id, account_id, expense_id)
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS import_pair_confirmations_transaction_idx
-      ON import_pair_confirmations(transaction_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS import_pair_confirmations_expense_idx
-      ON import_pair_confirmations(account_id, expense_id);
-
-    CREATE TABLE IF NOT EXISTS splitwise_sync_account (
-      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      account_id INTEGER NOT NULL,
-      synced_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS splitwise_imports (
-      account_id INTEGER NOT NULL,
-      expense_id INTEGER NOT NULL,
-      txn_date TEXT NOT NULL,
-      description TEXT NOT NULL,
-      currency TEXT NOT NULL,
-      total TEXT NOT NULL,
-      paid TEXT,
-      owed TEXT,
-      payment INTEGER NOT NULL CHECK (payment IN (0, 1)),
-      deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
-      category_id INTEGER REFERENCES categories(id),
-      PRIMARY KEY (account_id, expense_id)
-    );
-    CREATE TABLE IF NOT EXISTS import_category_rules (
-      description_key TEXT PRIMARY KEY,
-      category_id INTEGER NOT NULL REFERENCES categories(id)
-    );
-    CREATE TABLE IF NOT EXISTS splitwise_balance_observations (
-      account_id INTEGER NOT NULL,
-      observed_at TEXT NOT NULL,
-      friend_id INTEGER NOT NULL,
-      person TEXT NOT NULL,
-      currency TEXT NOT NULL,
-      amount TEXT NOT NULL,
-      PRIMARY KEY (account_id, observed_at, friend_id, currency)
-    );
-    CREATE TABLE IF NOT EXISTS splitwise_activity_events (
-      account_id INTEGER NOT NULL,
-      event_id INTEGER NOT NULL,
-      occurred_at TEXT NOT NULL,
-      observed_at TEXT NOT NULL,
-      event_type INTEGER NOT NULL,
-      expense_id INTEGER NOT NULL,
-      actor_id INTEGER,
-      PRIMARY KEY (account_id, event_id)
-    );
-    CREATE TABLE IF NOT EXISTS splitwise_activity_sync (
-      account_id INTEGER PRIMARY KEY,
-      first_observed_at TEXT NOT NULL,
-      last_observed_at TEXT NOT NULL
-    );
-    -- Starting point of the running balance, one per currency: the amount at the END of as_of_date.
-    -- Balances themselves are never stored; they are recomputed from sources on every read.
-    CREATE TABLE IF NOT EXISTS opening_balances (
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL,
-      as_of_date TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (user_id, currency_code)
-    );
-    -- Bills the owner pays by hand each month (checklist). A bill repeats monthly; paid is per bill + month.
-    CREATE TABLE IF NOT EXISTS bills (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
-      amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
-      currency_code TEXT REFERENCES currencies(code),
-      due_day INTEGER CHECK (due_day IS NULL OR due_day BETWEEN 1 AND 31),
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      CHECK ((amount_minor IS NULL) = (currency_code IS NULL))
-    );
-    CREATE TABLE IF NOT EXISTS bill_payments (
-      bill_id INTEGER NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
-      month TEXT NOT NULL,
-      paid_at TEXT NOT NULL,
-      PRIMARY KEY (bill_id, month)
-    );
-    -- Named transfer destinations. Keyed by the account's last digits only: Itaú prints the bank name
-    -- inconsistently, and one account can move pesos and dollars. is_own marks the owner's own accounts.
-    CREATE TABLE IF NOT EXISTS contacts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      last4 TEXT NOT NULL CHECK (length(last4) BETWEEN 3 AND 4 AND last4 NOT GLOB '*[^0-9]*'),
-      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
-      is_own INTEGER NOT NULL DEFAULT 0 CHECK (is_own IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE (user_id, last4)
-    );
-    -- "Aviso de pago de tarjeta de crédito": the statement was paid. Itaú sends only an image, so the amount is unknown.
-    CREATE TABLE IF NOT EXISTS card_statements (
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      message_id TEXT NOT NULL,
-      issued_on TEXT NOT NULL,
-      due_date TEXT NOT NULL,
-      total_uyu_minor INTEGER,
-      total_usd_minor INTEGER,
-      CHECK (total_uyu_minor IS NOT NULL OR total_usd_minor IS NOT NULL),
-      PRIMARY KEY (user_id, message_id)
-    );
-    CREATE TABLE IF NOT EXISTS card_payments (
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      message_id TEXT NOT NULL,
-      paid_at TEXT NOT NULL,
-      PRIMARY KEY (user_id, message_id)
-    );
-    -- One-time data steps that must not repeat (e.g. backfills). Schema changes stay idempotent DDL.
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      name TEXT PRIMARY KEY,
-      applied_at TEXT NOT NULL
-    );
-    -- Manual corrections to the running balance. Added or deleted, never edited; the note is the trail.
-    CREATE TABLE IF NOT EXISTS balance_adjustments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor <> 0),
-      adjustment_date TEXT NOT NULL,
-      note TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-  `);
-
-  ensureColumn("transactions", "kind", "TEXT NOT NULL DEFAULT 'purchase' CHECK (kind IN ('purchase', 'transfer_out', 'transfer_in'))");
-  // Observation only (MEJ-002): nullable so older rows stay NULL ("not recorded").
-  ensureColumn("transactions", "sender_auth", "TEXT CHECK (sender_auth IS NULL OR sender_auth IN ('pass', 'fail', 'none'))");
-  // Credit/debit per purchase. Before the column existed the method was not stored; the owner confirmed that,
-  // in the imported history, purchases with card details are credit and those without are debit. Later rows
-  // are set from the notice subject at import and are never rewritten here.
-  // No transaction on purpose: on the production setup (SQLite 3.53 in WAL mode on btrfs) an ALTER with CHECK
-  // followed by an UPDATE inside one transaction fails with "disk I/O error" (BITACORA-OBSTACULOS). Instead the
-  // backfill is resumable: it runs until its marker exists, so an interruption between the ALTER and the
-  // UPDATE is completed on the next start. migrate.mjs runs before the server, so no import can interleave.
-  ensureColumn("transactions", "payment_method", "TEXT CHECK (payment_method IS NULL OR payment_method IN ('credit', 'debit'))");
-  if (!migrationApplied("payment_method_backfill")) {
-    db.exec(`UPDATE transactions SET payment_method = CASE WHEN card_last4 IS NOT NULL THEN 'credit' ELSE 'debit' END WHERE kind = 'purchase' AND payment_method IS NULL`);
-    markMigrationApplied("payment_method_backfill");
-  }
-  ensureColumn("splitwise_imports", "category_id", "INTEGER REFERENCES categories(id)");
-  // Incremental Splitwise sync: latest provider updated_at committed, and the last full pass.
-  ensureColumn("splitwise_sync_account", "updated_watermark", "TEXT");
-  ensureColumn("splitwise_sync_account", "full_synced_at", "TEXT");
-  ensureUserAuthColumns();
   migrateLegacyLocalUser();
-  ensureColumn("recurring_expenses", "match_key", "TEXT");
-  ensureColumn("transactions", "is_bill_payment", "INTEGER NOT NULL DEFAULT 0 CHECK (is_bill_payment IN (0, 1))");
-  ensureColumn("transactions", "is_refund", "INTEGER NOT NULL DEFAULT 0 CHECK (is_refund IN (0, 1))");
-  ensureColumn("transactions", "counterparty_bank", "TEXT CHECK (counterparty_bank IS NULL OR length(counterparty_bank) BETWEEN 1 AND 60)");
-  ensureColumn("transactions", "counterparty_last4", "TEXT CHECK (counterparty_last4 IS NULL OR (length(counterparty_last4) BETWEEN 3 AND 4 AND counterparty_last4 NOT GLOB '*[^0-9]*'))");
-  ensureColumn("recurring_expenses", "is_optional", "INTEGER NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1))");
-  ensureCategorySortOrder();
-  ensureIncomeItemsRecurrenceColumns();
-  ensureRecurringExpensesCustomSchema();
-
+  assignInitialCategorySortOrder();
   seedDefaults();
-  ensureRecurringExpensesGroupColumn();
+  assignDefaultExpenseGroup();
   const uncategorized = db.prepare("SELECT id, description FROM transactions WHERE user_id=? AND kind='purchase' AND category_id IS NULL").all(LOCAL_USER_ID) as Array<{ id: number; description: string }>;
   const updateCategory = db.prepare("UPDATE transactions SET category_id=? WHERE id=? AND user_id=? AND category_id IS NULL");
   for (const row of uncategorized) updateCategory.run(automaticImportCategory(row.description), row.id, LOCAL_USER_ID);
-}
-
-function ensureUserAuthColumns() {
-  ensureColumn("users", "username", "TEXT");
-  ensureColumn("users", "password_hash", "TEXT");
-  ensureColumn("users", "password_salt", "TEXT");
 }
 
 function migrateLegacyLocalUser() {
@@ -534,9 +202,8 @@ function migrateLegacyLocalUser() {
   db.exec("PRAGMA foreign_keys = ON;");
 }
 
-function ensureCategorySortOrder() {
-  ensureColumn("categories", "sort_order", "INTEGER NOT NULL DEFAULT 0");
-
+/** Gives existing categories a stable order once, when none has one yet (databases from before sort_order). */
+function assignInitialCategorySortOrder() {
   const db = getDb();
   const stats = db.prepare(`
     SELECT COUNT(*) AS total, COUNT(CASE WHEN sort_order != 0 THEN 1 END) AS assigned
@@ -561,97 +228,7 @@ function ensureCategorySortOrder() {
   });
 }
 
-function ensureIncomeItemsRecurrenceColumns() {
-  ensureColumn(
-    "income_items",
-    "frequency",
-    "TEXT NOT NULL DEFAULT 'monthly' CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom'))"
-  );
-  ensureColumn("income_items", "custom_interval", "INTEGER CHECK (custom_interval IS NULL OR custom_interval > 0)");
-  ensureColumn("income_items", "custom_unit", "TEXT CHECK (custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years'))");
-  ensureColumn(
-    "income_items",
-    "custom_anchor",
-    "TEXT CHECK (custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week'))"
-  );
-  ensureColumn(
-    "income_items",
-    "custom_day_of_month",
-    "INTEGER CHECK (custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31)"
-  );
-  ensureColumn(
-    "income_items",
-    "custom_day_of_week",
-    "INTEGER CHECK (custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6)"
-  );
-  ensureColumn("income_items", "start_date", "TEXT NOT NULL DEFAULT '1970-01-01'");
-  ensureColumn("income_items", "end_date", "TEXT");
-}
-
-function ensureRecurringExpensesCustomSchema() {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_expenses'")
-    .get() as { sql: string } | undefined;
-
-  if (
-    row?.sql.includes("'custom'") &&
-    row.sql.includes("custom_interval") &&
-    row.sql.includes("custom_day_of_week")
-  ) {
-    return;
-  }
-
-  db.exec(`
-    PRAGMA foreign_keys = OFF;
-    BEGIN;
-
-    CREATE TABLE recurring_expenses_new (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      group_id INTEGER REFERENCES expense_groups(id),
-      description TEXT NOT NULL,
-      currency_code TEXT NOT NULL REFERENCES currencies(code),
-      amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
-      fx_rate_to_base REAL,
-      frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom')),
-      custom_interval INTEGER CHECK (custom_interval IS NULL OR custom_interval > 0),
-      custom_unit TEXT CHECK (custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years')),
-      custom_anchor TEXT CHECK (custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week')),
-      custom_day_of_month INTEGER CHECK (custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31),
-      custom_day_of_week INTEGER CHECK (custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6),
-      is_optional INTEGER NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1)),
-      start_date TEXT NOT NULL,
-      end_date TEXT,
-      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    INSERT INTO recurring_expenses_new (
-      id, user_id, category_id, group_id, description, currency_code, amount_minor,
-      fx_rate_to_base, frequency, custom_interval, custom_unit, custom_anchor,
-      custom_day_of_month, custom_day_of_week, is_optional, start_date, end_date,
-      is_active, created_at, updated_at
-    )
-    SELECT
-      id, user_id, category_id, NULL, description, currency_code, amount_minor,
-      fx_rate_to_base, frequency, NULL, NULL, NULL, NULL, NULL,
-      COALESCE(is_optional, 0), start_date, end_date, is_active, created_at, updated_at
-    FROM recurring_expenses;
-
-    DROP TABLE recurring_expenses;
-    ALTER TABLE recurring_expenses_new RENAME TO recurring_expenses;
-
-    COMMIT;
-    PRAGMA foreign_keys = ON;
-  `);
-}
-
-function ensureRecurringExpensesGroupColumn() {
-  ensureColumn("recurring_expenses", "group_id", "INTEGER REFERENCES expense_groups(id)");
-
+function assignDefaultExpenseGroup() {
   const db = getDb();
   const defaultGroupId = getDefaultExpenseGroupId();
 
@@ -660,25 +237,6 @@ function ensureRecurringExpensesGroupColumn() {
     SET group_id = ?
     WHERE user_id = ? AND group_id IS NULL
   `).run(defaultGroupId, LOCAL_USER_ID);
-}
-
-function migrationApplied(name: string): boolean {
-  return getDb().prepare("SELECT 1 FROM schema_migrations WHERE name = ?").get(name) !== undefined;
-}
-
-function markMigrationApplied(name: string) {
-  getDb().prepare("INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES (?, ?)").run(name, nowIso());
-}
-
-function hasColumn(tableName: string, columnName: string): boolean {
-  const columns = getDb().prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
-  return columns.some((column) => column.name === columnName);
-}
-
-function ensureColumn(tableName: string, columnName: string, definition: string) {
-  if (!hasColumn(tableName, columnName)) {
-    getDb().exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
-  }
 }
 
 function nowIso() {
@@ -782,25 +340,56 @@ export function getBaseCurrency() {
   return base;
 }
 
+/** A currency code that is not configured (e.g. a base currency that does not exist). */
+export class UnknownCurrencyError extends Error {}
+
+/**
+ * Changing the minor unit of an existing currency would reinterpret every stored
+ * `amount_minor` in that currency (e.g. 12345 cents = 123.45 would become 12.345),
+ * so it is refused; only the name and symbol can be updated.
+ */
+export class CurrencyPrecisionChangeError extends Error {}
+
 export function saveCurrency(input: Currency) {
   migrate();
-  getDb()
-    .prepare(`
+  const db = getDb();
+  const code = input.code.toUpperCase();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = db.prepare("SELECT minor_unit FROM currencies WHERE code = ?").get(code) as { minor_unit: number } | undefined;
+    if (existing && existing.minor_unit !== input.minorUnit) {
+      throw new CurrencyPrecisionChangeError(`Minor unit of ${code} cannot change.`);
+    }
+    db.prepare(`
       INSERT INTO currencies (code, name, symbol, minor_unit, is_base)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(code) DO UPDATE SET
         name = excluded.name,
-        symbol = excluded.symbol,
-        minor_unit = excluded.minor_unit
-    `)
-    .run(input.code.toUpperCase(), input.name, input.symbol, input.minorUnit, input.isBase ? 1 : 0);
+        symbol = excluded.symbol
+    `).run(code, input.name, input.symbol, input.minorUnit, input.isBase ? 1 : 0);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
+/** Moves the base flag atomically; an unknown code leaves the current base untouched. */
 export function setBaseCurrency(code: string) {
   migrate();
   const db = getDb();
-  db.exec("UPDATE currencies SET is_base = 0");
-  db.prepare("UPDATE currencies SET is_base = 1 WHERE code = ?").run(code);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!db.prepare("SELECT 1 FROM currencies WHERE code = ?").get(code)) {
+      throw new UnknownCurrencyError(`Unknown currency ${code}.`);
+    }
+    db.exec("UPDATE currencies SET is_base = 0");
+    db.prepare("UPDATE currencies SET is_base = 1 WHERE code = ?").run(code);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function listCategories(type?: CategoryType, activeOnly = true): Category[] {
