@@ -356,7 +356,7 @@
         integrado en cada paso, no como sección aparte.
       </p>
       <div class="progress-wrap">
-        <div class="progress-label"><span>Progreso</span><span>4 / 9 fases</span></div>
+        <div class="progress-label"><span>Progreso</span><span>4 / 9 fases verificadas en vivo · F4–F7 listas en repo (2026-12-03)</span></div>
         <div class="progress-track"><div class="progress-fill" style="width: 44%;"></div></div>
       </div>
     </div>
@@ -364,9 +364,9 @@
 
   <main id="fases">
     <div class="legend">
-      <span class="badge done">Completada</span>
-      <span class="badge current">Siguiente</span>
-      <span class="badge pending">Pendiente</span>
+      <span class="badge done">Completada (verificada en vivo)</span>
+      <span class="badge current">Siguiente (cutover en vivo)</span>
+      <span class="badge pending">Pendiente (setup / ensayo en vivo)</span>
       <span class="badge future">Futura (no planificada en detalle)</span>
     </div>
 
@@ -557,38 +557,45 @@
       </div>
     </details>
 
-    <details class="phase current">
+    <details class="phase current" open>
       <summary>
         <span class="phase-num">4</span>
         <span class="phase-title">
           <h2>CD: el deploy lo dispara CI</h2>
           <p class="concept">Acceso humano ≠ acceso de máquina · blast radius por credencial</p>
         </span>
-        <span class="badge current">Siguiente</span>
+        <span class="badge current">Repo listo · falta setup en server</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
           <div>
+            <h3>Implementado en repo (2026-12-03 · verificado local)</h3>
             <ul>
-              <li>Servidor: usuario <code>deploy</code> dedicado + llave SSH propia restringida en <code>authorized_keys</code> con <code>command="/opt/budgetspin/deploy.sh"</code>, <code>no-pty</code>, <code>no-port-forwarding</code>.</li>
-              <li>PAT fine-grained <strong>read:packages only</strong> en el server para <code>docker login ghcr.io</code> (solo puede LEER imágenes).</li>
-              <li><code>deploy.sh</code> server-side: pull por tag → <code>up -d</code> → espera healthcheck → smoke test → exit code claro.</li>
-              <li>Compose: <code>build: .</code> → <code>image: ghcr.io/...:${BUDGETSPIN_TAG}</code>.</li>
-              <li>Job <code>deploy</code> en Actions con environment <code>production</code> y secret <code>SSH_DEPLOY_KEY</code>.</li>
-              <li><code>scripts/deploy-prod.sh</code> local queda como break-glass (emergencias), en modo pull.</li>
+              <li><code>scripts/server-deploy.sh</code> (para instalar en server como <code>/opt/budgetspin/deploy.sh</code>, dueño <code>root</code>, modo <code>0755</code>): allowlist estricto <code>^sha-[0-9a-f]{7,40}$</code> sobre <code>SSH_ORIGINAL_COMMAND</code> / <code>$1</code>, lock de concurrencia, backup → pull → migración → <code>up -d --remove-orphans app</code> → espera de healthcheck acotada → verificación de imagen corriendo → smoke <code>GET /login</code>, exit codes diferenciados (<code>2</code>–<code>9</code>), <code>deploy-history.log</code>. <code>--no-pull</code> solo local (rechazado en modo SSH).</li>
+              <li><code>docker-compose.prod.yml</code>: <code>app</code> pasa de <code>build: .</code> a <code>image: ghcr.io/mateodaneri/budget-spin:${BUDGETSPIN_TAG:-latest}</code> (el server nunca buildea).</li>
+              <li><code>.github/workflows/deploy.yml</code>: <code>workflow_run</code> tras <code>CI</code> exitoso en push a <code>main</code> de este repo, detrás de <code>vars.BUDGETSPIN_CD_ENABLED == 'true'</code>, <code>permissions: contents: read</code>, <code>environment: production</code>, <code>concurrency: { group: deploy-production, cancel-in-progress: false }</code>, <code>openssh-client</code> nativo con <code>StrictHostKeyChecking=yes</code> + <code>DEPLOY_KNOWN_HOSTS</code> (cero actions de terceros, cero TOFU).</li>
+              <li><code>scripts/deploy-prod.sh</code>: actualizado a modo pull (break-glass) validando <code>BUDGETSPIN_TAG</code> (<code>^sha-[0-9a-f]{7,40}$</code>) e invocando <code>/opt/budgetspin/deploy.sh</code> (opcional <code>BUDGETSPIN_NO_PULL=1</code>).</li>
+              <li><code>tests/operational/test_server_deploy.py</code>: <code>sh -n</code> + tests end-to-end con <code>docker</code>/<code>ssh</code> stubbeados y checks estructurales de scripts, workflow y compose.</li>
+            </ul>
+            <h3>Pendiente en vivo (setup único en servidor)</h3>
+            <ul>
+              <li>Crear usuario <code>deploy</code> dedicado e instalar <code>scripts/server-deploy.sh</code> como <code>/opt/budgetspin/deploy.sh</code> (root-owned <code>0755</code>, no escribible por <code>deploy</code>).</li>
+              <li>Agregar llave SSH restringida en <code>authorized_keys</code>: <code>restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 …</code>.</li>
+              <li>Configurar PAT fine-grained (<strong>solo <code>read:packages</code></strong>) en el server para <code>docker login ghcr.io</code>.</li>
+              <li>Cargar secrets del environment <code>production</code> en GitHub (<code>SSH_DEPLOY_KEY</code>, <code>DEPLOY_KNOWN_HOSTS</code>, <code>DEPLOY_HOST</code>, <code>DEPLOY_USER</code>), definir el camino de red runner → server (si es solo Tailscale) y activar <code>vars.BUDGETSPIN_CD_ENABLED=true</code>.</li>
             </ul>
             <div class="callout security">
               <strong>Ángulo de seguridad</strong>
-              Si el secret de CI se filtra, el atacante solo puede disparar un deploy de lo que ya está en main —
-              no abrir shell ni leer datos. Blast radius proporcional a la función de cada credencial.
+              Si el secret de CI se filtra, el atacante solo puede disparar un deploy de una imagen ya publicada en GHCR —
+              sin shell, sin <code>--no-pull</code> y sin lectura de datos. Blast radius proporcional a la función de cada credencial.
             </div>
           </div>
           <div>
             <h3>Archivos</h3>
-            <div class="chips"><span class="chip">workflow</span><span class="chip">docker-compose.prod.yml</span><span class="chip">deploy.sh (server)</span><span class="chip">scripts/deploy-prod.sh</span></div>
+            <div class="chips"><span class="chip">.github/workflows/deploy.yml</span><span class="chip">scripts/server-deploy.sh</span><span class="chip">scripts/deploy-prod.sh</span><span class="chip">docker-compose.prod.yml</span><span class="chip">tests/operational/test_server_deploy.py</span></div>
             <div class="verify">
               <strong>Verificación</strong>
-              Push a main → deploy end-to-end solo · <code>ssh deploy@server bash</code> interactivo es rechazado.
+              Local: <code>sh -n</code> + suite operacional en verde. En vivo (pendiente): push a <code>main</code> → deploy end-to-end solo · <code>ssh $DEPLOY_USER@$SERVER_TS_HOST bash</code> rechazado.
             </div>
           </div>
         </div>
@@ -602,15 +609,20 @@
           <h2>Rollback instantáneo</h2>
           <p class="concept">Rollback como capacidad ensayada, no teoría · MTTR</p>
         </span>
-        <span class="badge pending">Pendiente</span>
+        <span class="badge pending">Repo listo · falta ensayo en vivo</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
           <div>
+            <h3>Implementado en repo (2026-12-03 · verificado local)</h3>
             <ul>
-              <li><code>workflow_dispatch</code> con input <code>tag</code>: re-deployar cualquier versión desde la UI de Actions.</li>
-              <li><strong>Ensayo real</strong>: deployar <code>sha-N</code>, volver a <code>sha-N−1</code>, cronometrar.</li>
-              <li>Runbook: procedimiento paso a paso, incluido el caso «GitHub caído» (break-glass con imagen ya pulleada).</li>
+              <li><code>.github/workflows/deploy.yml</code>: <code>workflow_dispatch</code> con input requerido <code>tag</code> validado contra <code>^sha-[0-9a-f]{7,40}$</code> (deliberadamente sin gate de <code>BUDGETSPIN_CD_ENABLED</code>, para poder revertir incluso con CD automático apagado).</li>
+              <li><code>scripts/server-deploy.sh</code> (<code>--no-pull</code> local) y <code>scripts/deploy-prod.sh</code> (<code>BUDGETSPIN_NO_PULL=1</code>): break-glass con imagen ya cacheada en el server si GitHub/GHCR está caído.</li>
+              <li><code>RUNBOOK.html</code> / <code>RUNBOOK.md</code>: procedimiento paso a paso vía Actions y vía break-glass, incluyendo consideraciones de compatibilidad de esquema.</li>
+            </ul>
+            <h3>Pendiente en vivo</h3>
+            <ul>
+              <li><strong>Ensayo real</strong>: deployar <code>sha-N</code>, volver a <code>sha-N−1</code> vía <code>workflow_dispatch</code> (y probar break-glass <code>--no-pull</code>), cronometrar y registrar el MTTR en <code>RUNBOOK</code>.</li>
             </ul>
             <div class="callout">
               <strong>Concepto</strong>
@@ -618,9 +630,11 @@
             </div>
           </div>
           <div>
+            <h3>Archivos</h3>
+            <div class="chips"><span class="chip">.github/workflows/deploy.yml</span><span class="chip">scripts/server-deploy.sh</span><span class="chip">scripts/deploy-prod.sh</span><span class="chip">RUNBOOK.html</span><span class="chip">RUNBOOK.md</span></div>
             <div class="verify">
               <strong>Verificación</strong>
-              Rollback ensayado y cronometrado, documentado en RUNBOOK.html.
+              Local: validación de tag y modo <code>--no-pull</code> cubiertos por tests. En vivo (pendiente): rollback ensayado y cronometrado en <code>RUNBOOK.html</code>.
             </div>
           </div>
         </div>
@@ -634,15 +648,21 @@
           <h2>Migraciones como paso explícito + backup</h2>
           <p class="concept">Migrar ≠ arrancar · backup antes de todo cambio irreversible</p>
         </span>
-        <span class="badge pending">Pendiente</span>
+        <span class="badge pending">Repo listo · falta verificación en vivo</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
           <div>
+            <h3>Implementado en repo (2026-12-03 · verificado local)</h3>
             <ul>
-              <li>Quitar <code>db:migrate</code> del <code>command:</code> del contenedor.</li>
-              <li><code>deploy.sh</code>: backup timestampeado del sqlite (retención N) → migrar como paso separado → recién entonces <code>up -d</code>.</li>
-              <li>Documentar expand/contract (el porqué, aunque con 1 réplica no muerda).</li>
+              <li><code>docker-compose.prod.yml</code>: quitado <code>node migrate.mjs &amp;&amp;</code> del <code>command:</code> de <code>app</code>, manteniendo el guard de <code>BUDGETSPIN_AUTH_SECRET</code> (<code>exec node server.js</code>).</li>
+              <li><code>scripts/server-deploy.sh</code>: backup pre-deploy SQLite con <code>VACUUM INTO</code> vía <code>node:sqlite</code> en <code>/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;.sqlite</code> (modo <code>0600</code>, dir <code>0700</code>, <code>PRAGMA integrity_check</code>, limpieza atómica en error, retención de los últimos <code>${BUDGETSPIN_BACKUP_KEEP:-10}</code>, manejo limpio de primer deploy sin DB) → pull → paso explícito <code>docker compose … run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs</code> → recién entonces <code>up -d</code>. Aborta antes de <code>pull</code> si falla el backup y antes de <code>up -d</code> si falla la migración.</li>
+              <li><code>tests/operational/test_server_deploy.py</code>: pruebas reales con <code>node:sqlite</code> (modo <code>0600</code>, cabecera SQLite, pruning de retención, primer deploy vacío, abort y limpieza ante DB corrupta) + prueba de abort antes de <code>up</code> ante migración fallida.</li>
+              <li><code>RUNBOOK.html</code> / <code>RUNBOOK.md</code>: restore de backups pre-deploy y guía expand/contract.</li>
+            </ul>
+            <h3>Pendiente en vivo</h3>
+            <ul>
+              <li>Verificar en un deploy real que el backup <code>0600</code> y el paso separado <code>migrate.mjs</code> corren bien, y ensayar un restore sobre un volumen/contenedor descartable.</li>
             </ul>
             <div class="callout security">
               <strong>Ángulo de seguridad</strong>
@@ -652,10 +672,10 @@
           </div>
           <div>
             <h3>Archivos</h3>
-            <div class="chips"><span class="chip">docker-compose.prod.yml</span><span class="chip">deploy.sh (server)</span></div>
+            <div class="chips"><span class="chip">docker-compose.prod.yml</span><span class="chip">scripts/server-deploy.sh</span><span class="chip">tests/operational/test_server_deploy.py</span><span class="chip">RUNBOOK.html</span><span class="chip">RUNBOOK.md</span></div>
             <div class="verify">
               <strong>Verificación</strong>
-              El backup aparece antes de cada deploy · la migración es un paso visible en el log del deploy.
+              Local: backup <code>VACUUM INTO</code> + retención + orden de pasos probados en verde. En vivo (pendiente): backup visible antes de cada deploy y paso de migración en el log real.
             </div>
           </div>
         </div>
@@ -669,15 +689,20 @@
           <h2>Observabilidad</h2>
           <p class="concept">Enterarse antes que el usuario · logs como evidencia</p>
         </span>
-        <span class="badge pending">Pendiente</span>
+        <span class="badge pending">Repo listo · falta setup en server</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
           <div>
+            <h3>Implementado en repo (2026-12-03 · verificado local)</h3>
             <ul>
-              <li><strong>Uptime Kuma</strong> (OSS) en el server, detrás de Traefik: monitorea el endpoint real; alertas por canal gratis (Telegram/email).</li>
-              <li>Rotación de logs en compose (<code>max-size</code>/<code>max-file</code>).</li>
-              <li>Futuro anotado: Loki + Grafana para logs centralizados.</li>
+              <li><code>docker-compose.prod.yml</code>: ancla <code>x-logging</code> (<code>json-file</code>, <code>max-size: "10m"</code>, <code>max-file: "5"</code>) aplicada a <code>app</code>, <code>ingest</code> y <code>splitwise-ingest</code>.</li>
+              <li><code>docker-compose.monitoring.yml</code>: <strong>Uptime Kuma</strong> (OSS) en proyecto Compose separado (<code>-p budgetspin-monitoring</code>) detrás de Traefik (<code>${UPTIME_KUMA_HOSTNAME:-uptime.ts.local}</code>, sin puerto publicado en el host), <code>no-new-privileges:true</code>, volumen persistente <code>uptime-kuma-data</code>, rotación de logs, e instrucciones para resolver y pinnear el digest <code>sha256</code> verificado en el servidor antes del primer arranque.</li>
+              <li><code>RUNBOOK.html</code> / <code>RUNBOOK.md</code>: procedimiento de despliegue, pinneo de digest, alertas y prueba de caída. Futuro anotado: Loki + Grafana para logs centralizados.</li>
+            </ul>
+            <h3>Pendiente en vivo (setup en servidor)</h3>
+            <ul>
+              <li>Resolver y pinnear el digest verificado de Uptime Kuma en el server (<code>docker buildx imagetools inspect louislam/uptime-kuma:1.23.16</code>), levantar el stack, configurar el monitor de <code>/login</code> + canal gratis (Telegram/email) y ejecutar la prueba de caída (detener <code>app</code> → confirmar alerta).</li>
             </ul>
             <div class="callout security">
               <strong>Ángulo de seguridad</strong>
@@ -688,9 +713,11 @@
           <div>
             <h3>Herramientas (OSS/free)</h3>
             <div class="chips"><span class="chip">Uptime Kuma</span><span class="chip">Docker log rotation</span></div>
+            <h3>Archivos</h3>
+            <div class="chips"><span class="chip">docker-compose.prod.yml</span><span class="chip">docker-compose.monitoring.yml</span><span class="chip">RUNBOOK.html</span><span class="chip">RUNBOOK.md</span></div>
             <div class="verify">
               <strong>Verificación</strong>
-              Matar el contenedor a mano → llega la alerta.
+              Local: estructura de compose y rotación validadas por tests. En vivo (pendiente): matar el contenedor a mano → llega la alerta.
             </div>
           </div>
         </div>

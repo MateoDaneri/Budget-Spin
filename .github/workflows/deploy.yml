@@ -1,0 +1,131 @@
+# CD: deploy the image CI already built, scanned and published (Phases 4-5).
+#
+# Two triggers:
+#   - workflow_run: CI finished successfully for a push to main -> deploy
+#     sha-<short commit> (the tag CI's metadata-action pushed). Gated by the
+#     repository variable BUDGETSPIN_CD_ENABLED == 'true', so this workflow
+#     stays a no-op (skipped, not red) until the server and secrets exist.
+#   - workflow_dispatch: deploy any existing tag by hand = instant rollback
+#     (Phase 5). Not gated by the variable on purpose: rollback must work even
+#     while automatic CD is switched off during an incident.
+#
+# No third-party actions and no checkout: the job only needs ssh, which the
+# runner already has. Zero extra supply-chain surface, no repo code executed.
+#
+# The CI key can do exactly one thing: on the server, authorized_keys forces
+# `command="/opt/budgetspin/deploy.sh"` (restrict), which accepts only a
+# sha-<hex> tag. A leaked key can redeploy an image that is already in GHCR,
+# nothing else: no shell, no data read.
+#
+# Network path: GitHub-hosted runners must be able to reach DEPLOY_HOST on SSH.
+# If the server is only reachable inside a private network (e.g. a tailnet),
+# that path is a one-time server-side decision documented in RUNBOOK.md
+# ("CD: one-time server setup"); it is not solved by this file.
+
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to deploy, e.g. sha-1a2b3c4 (rollback = an older tag)"
+        required: true
+        type: string
+
+# Least privilege: no write scopes at all. The deploy talks to the server, not
+# to the GitHub API.
+permissions:
+  contents: read
+
+# One deploy at a time, and never cancel one halfway (a cancelled deploy could
+# stop between migration and `up`). Later runs queue instead.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    # workflow_run: only a successful CI of a *push* to main in *this* repo.
+    # `branches: [main]` alone would also match a fork PR whose head branch is
+    # called main, so event and head repository are checked explicitly.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.BUDGETSPIN_CD_ENABLED == 'true' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    # Environment secrets + optional required reviewers / branch policy live in
+    # Settings -> Environments -> production.
+    environment: production
+    timeout-minutes: 20
+    steps:
+      # Untrusted input reaches the shell only through env vars, never through
+      # ${{ }} interpolation inside `run:` (script injection).
+      - name: Resolve and validate tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            # metadata-action `type=sha,prefix=sha-` uses the 7-char short SHA.
+            TAG="sha-${HEAD_SHA:0:7}"
+          fi
+          if [[ ! "$TAG" =~ ^sha-[0-9a-f]{7,40}$ ]]; then
+            echo "::error::Rejected tag (expected sha-<7..40 lowercase hex>)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Deploying $TAG"
+
+      - name: Configure SSH (pinned host key)
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          command -v ssh >/dev/null || { echo "::error::openssh-client not available"; exit 1; }
+          if [ -z "$SSH_DEPLOY_KEY" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then
+            echo "::error::SSH_DEPLOY_KEY / DEPLOY_KNOWN_HOSTS not configured in the production environment"
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_DEPLOY_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+
+      # StrictHostKeyChecking=yes + a known_hosts from a secret: the runner
+      # refuses any host key it was not told about (no trust-on-first-use, so
+      # no MITM on the first connection either).
+      - name: Deploy over restricted SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
+            echo "::error::DEPLOY_HOST / DEPLOY_USER not configured in the production environment"
+            exit 1
+          fi
+          ssh -i "$RUNNER_TEMP/ssh/deploy_key" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+            -o BatchMode=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 \
+            -- "$DEPLOY_USER@$DEPLOY_HOST" "$TAG"
+
+      - name: Remove SSH material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

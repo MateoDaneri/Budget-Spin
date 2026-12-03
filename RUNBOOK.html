@@ -610,88 +610,86 @@ data.</p>
 <p>Adjust those values in <code>.env.production</code> on the server if
 needed.</p>
 <h2 id="production-first-setup">Production First Setup</h2>
-<p>On the server, clone or copy this repo to the target directory. The
-examples below use <code>/opt/budgetspin</code>.</p>
-<div id="cb12" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cp</span> .env.production.example .env.production</span></code></pre></div>
-</div>
+<p>Production runs the immutable image built and scanned by CI (<code>ghcr.io/mateodaneri/budget-spin:sha-&lt;short&gt;</code>). The server never builds images.</p>
+<p>On the server, clone or copy this repo to the target directory. The examples below use <code>/opt/budgetspin</code>.</p>
+<pre class="bash"><code>cd /opt/budgetspin
+cp .env.production.example .env.production</code></pre>
 <p>Edit <code>.env.production</code> and set a long random value:</p>
 <pre class="text"><code>BUDGETSPIN_AUTH_SECRET=replace-with-a-long-random-secret</code></pre>
 <p>If the Traefik Docker network is not <code>proxy</code>, set:</p>
 <pre class="text"><code>TRAEFIK_DOCKER_NETWORK=actual-network-name</code></pre>
-<p>If Traefik is not using <code>websecure</code> or does not terminate
-TLS for this private hostname, set the matching values:</p>
+<p>If Traefik is not using <code>websecure</code> or does not terminate TLS for this private hostname, set the matching values:</p>
 <pre class="text"><code>TRAEFIK_ENTRYPOINT=web
 TRAEFIK_TLS=false</code></pre>
-<p>Confirm the Traefik network exists:</p>
-<div id="cb16" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> network inspect proxy</span></code></pre></div>
-</div>
-<p>Build and start production:</p>
-<div id="cb17" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span></span></code></pre></div>
-</div>
+<p>Confirm the Traefik network exists, authenticate to GHCR with a fine-grained PAT (<code>read:packages</code> only), install the root-owned deploy script, and run the first deploy:</p>
+<pre class="bash"><code>docker network inspect proxy
+printf '%s\n' "$GHCR_READ_PAT" | docker login ghcr.io -u &lt;github-user&gt; --password-stdin
+sudo install -o root -g root -m 0755 scripts/server-deploy.sh /opt/budgetspin/deploy.sh
+/opt/budgetspin/deploy.sh sha-&lt;7-char-commit&gt;</code></pre>
 <p>Check status:</p>
-<div id="cb18" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml ps</span>
-<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
+<pre class="bash"><code>docker compose --env-file .env.production -f docker-compose.prod.yml ps
+docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 app</code></pre>
 <h2 id="mac-hostname">Mac Hostname</h2>
-<p>Add the server Tailscale IP to <code>/etc/hosts</code> on the
-Mac:</p>
-<pre class="text"><code>100.x.y.z budget-spin.ts.local</code></pre>
+<p>Add the server Tailscale IP to <code>/etc/hosts</code> on the Mac (and optionally <code>uptime.ts.local</code> for Phase 7 monitoring):</p>
+<pre class="text"><code>100.x.y.z budget-spin.ts.local uptime.ts.local</code></pre>
 <p>Then verify resolution and route from the Mac:</p>
-<div id="cb20" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-k</span> <span class="at">-I</span> https://budget-spin.ts.local/login</span></code></pre></div>
-</div>
+<pre class="bash"><code>curl -k -I https://budget-spin.ts.local/login</code></pre>
 <p>If <code>TRAEFIK_TLS=false</code>, use:</p>
-<div id="cb21" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-I</span> http://budget-spin.ts.local/login</span></code></pre></div>
-</div>
+<pre class="bash"><code>curl -I http://budget-spin.ts.local/login</code></pre>
 <h2 id="deployments">Deployments</h2>
-<p>Normal flow:</p>
+<div class="callout warn"><strong>Status (2026-12-03):</strong> Repo-side automation (<code>scripts/server-deploy.sh</code>, <code>scripts/deploy-prod.sh</code>, <code>docker-compose.prod.yml</code>, <code>.github/workflows/deploy.yml</code>, <code>docker-compose.monitoring.yml</code>, and <code>tests/operational/test_server_deploy.py</code>) is implemented and verified locally with stubbed tests. One-time live server setup (<code>deploy</code> user, restricted SSH key, GHCR <code>read:packages</code> PAT, GitHub <code>production</code> secrets, <code>BUDGETSPIN_CD_ENABLED=true</code>) and live rehearsals are <strong>pending execution on the server</strong>.</div>
+<h3>Normal flow (CI → CD)</h3>
 <ol type="1">
-<li>Develop locally.</li>
-<li>Run typecheck/tests locally.</li>
-<li>Commit changes.</li>
-<li>Push or otherwise make the commit available on the server.</li>
-<li>SSH to the server over Tailscale.</li>
-<li>Pull latest code.</li>
-<li>Rebuild and recreate the production container.</li>
-<li>Verify logs and <code>/login</code>.</li>
+<li>Push or merge a PR to <code>main</code>.</li>
+<li><code>.github/workflows/ci.yml</code> runs <code>checks</code>, <code>secrets-scan</code>, <code>dependency-scan</code>, then <code>image</code> (amd64 build → Trivy SARIF/JSON + SBOM + Trivy gate → push <code>ghcr.io/mateodaneri/budget-spin:sha-&lt;7hex&gt;</code> and <code>:latest</code>).</li>
+<li><code>.github/workflows/deploy.yml</code> triggers via <code>workflow_run</code> on successful <code>CI</code> for a <code>push</code> to <code>main</code> in this repository, gated by repository variable <code>BUDGETSPIN_CD_ENABLED == 'true'</code>.</li>
+<li>The <code>deploy</code> job (<code>permissions: contents: read</code>, <code>environment: production</code>, <code>concurrency: deploy-production</code> with <code>cancel-in-progress: false</code>, zero third-party actions) connects over native <code>openssh-client</code> with <code>StrictHostKeyChecking=yes</code> + pinned <code>DEPLOY_KNOWN_HOSTS</code> and passes only <code>sha-&lt;7hex&gt;</code> to the server's forced command <code>/opt/budgetspin/deploy.sh</code>.</li>
 </ol>
-<p>This repo must have commits and a git remote before the
-<code>git pull</code> based flow works. If the server is bootstrapped by
-copying files instead, keep <code>.env.production</code> and the Docker
-volume on the server and do not overwrite them from the Mac.</p>
-<p>Manual deployment on the server:</p>
-<div id="cb22" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> pull <span class="at">--ff-only</span></span>
-<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span> <span class="at">--remove-orphans</span></span>
-<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
-<p>Remote deployment from the Mac:</p>
-<div id="cb23" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_SSH_TARGET</span><span class="op">=</span>user@server <span class="ex">./scripts/deploy-prod.sh</span></span></code></pre></div>
-</div>
-<p>Optional deployment variables:</p>
-<div id="cb24" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_REMOTE_DIR</span><span class="op">=</span>/opt/budgetspin</span>
-<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_BRANCH</span><span class="op">=</span>main</span></code></pre></div>
-</div>
+<h3>Server-side deploy sequence (<code>scripts/server-deploy.sh</code>)</h3>
+<p>Every deploy — CI or break-glass — executes the exact same script (<code>/opt/budgetspin/deploy.sh</code>):</p>
+<ol type="1">
+<li><strong>Validate input:</strong> allowlist <code>^sha-[0-9a-f]{7,40}$</code> (rejects anything else before touching Docker, never echoing untrusted input). <code>--no-pull</code> is allowed <strong>only</strong> in local mode (<code>SSH_ORIGINAL_COMMAND</code> unset) and rejected in SSH forced-command mode.</li>
+<li><strong>Lock:</strong> creates <code>/opt/budgetspin/.deploy.lock</code> so CI and human break-glass cannot overlap.</li>
+<li><strong>Pre-deploy SQLite backup (Phase 6):</strong> runs <code>VACUUM INTO</code> via <code>node:sqlite</code> (inside the running container, or a one-shot container with <code>traefik.enable=false</code> if stopped) into <code>/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;.sqlite</code> (mode <code>0600</code>, dir <code>0700</code>), verifies <code>PRAGMA integrity_check</code>, removes any partial file on error, and prunes older pre-deploy files keeping the newest <code>${BUDGETSPIN_BACKUP_KEEP:-10}</code>. Skips cleanly on a first-ever deploy with no database yet.</li>
+<li><strong>Pull (Phase 4):</strong> <code>docker compose --env-file .env.production -f docker-compose.prod.yml pull --quiet app</code> (skipped with local <code>--no-pull</code>, which instead verifies <code>docker image inspect</code> locally).</li>
+<li><strong>Explicit one-shot migration (Phase 6):</strong> <code>docker compose … run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs</code>. If migration fails, the deploy aborts before <code>up -d</code> so the old container keeps running; the backup from step 3 is the restore point.</li>
+<li><strong>Start &amp; verify:</strong> <code>up -d --remove-orphans app</code> → bounded Docker healthcheck wait (<code>BUDGETSPIN_HEALTH_RETRIES</code>, default <code>36</code> × <code>5s</code>) → verify running container's <code>.Config.Image</code> matches the requested tag → internal <code>GET http://127.0.0.1:3000/login</code> smoke check (<code>200</code>) → append timestamped result to <code>/opt/budgetspin/deploy-history.log</code>.</li>
+</ol>
+<table>
+<thead><tr><th>Exit code</th><th>Step failed</th><th>Operator action</th></tr></thead>
+<tbody>
+<tr><td><code>2</code></td><td>Usage / tag / config</td><td>Fix tag (<code>sha-&lt;7..40 lowercase hex&gt;</code>) or missing <code>.env.production</code> / compose file.</td></tr>
+<tr><td><code>3</code></td><td>Pre-deploy backup</td><td>Nothing was changed; check disk space and SQLite integrity on server.</td></tr>
+<tr><td><code>4</code></td><td>Pull / local image check</td><td>Verify GHCR <code>read:packages</code> login and tag existence (or local image for <code>--no-pull</code>).</td></tr>
+<tr><td><code>5</code></td><td>Migration</td><td>App was <strong>not</strong> restarted; inspect migration error on server, restore from <code>/app/data/backups/</code> if schema mutated.</td></tr>
+<tr><td><code>6</code></td><td><code>compose up</code> / image mismatch</td><td>Check <code>docker compose ps</code> and <code>docker inspect</code> on server.</td></tr>
+<tr><td><code>7</code></td><td>Healthcheck timeout / unhealthy</td><td>Inspect <code>docker compose logs --tail=100 app</code>; roll back to previous tag.</td></tr>
+<tr><td><code>8</code></td><td>Smoke check (<code>GET /login</code>)</td><td>App started healthy but <code>/login</code> did not return <code>200</code>; inspect logs and roll back.</td></tr>
+<tr><td><code>9</code></td><td>Deploy lock busy</td><td>Wait for active deploy; if confirmed stale, <code>rmdir /opt/budgetspin/.deploy.lock</code>.</td></tr>
+</tbody>
+</table>
+<h3>Break-glass deploy (human workstation or server shell)</h3>
+<p>Use when GitHub Actions is unavailable or for an emergency rollback. Uses a <strong>human</strong> SSH account (not the CI deploy key):</p>
+<pre class="bash"><code># From workstation (pull from GHCR):
+BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;hex&gt; ./scripts/deploy-prod.sh
+
+# From workstation when GitHub/GHCR is down (image already cached on server):
+BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;hex&gt; ./scripts/deploy-prod.sh
+
+# Directly on the server:
+/opt/budgetspin/deploy.sh sha-&lt;hex&gt;
+/opt/budgetspin/deploy.sh --no-pull sha-&lt;hex&gt;</code></pre>
+<h3 id="cd-one-time-setup">CD: one-time server setup (pending live execution)</h3>
+<ol type="1">
+<li><strong>Dedicated deploy user &amp; immutable script:</strong> create <code>$DEPLOY_USER</code> on the server with access to <code>/opt/budgetspin</code> and Docker. Install <code>scripts/server-deploy.sh</code> as <code>/opt/budgetspin/deploy.sh</code> owned by <code>root:root</code>, mode <code>0755</code> (must <strong>not</strong> be writable by <code>$DEPLOY_USER</code>).</li>
+<li><strong>Restricted SSH key:</strong> generate a dedicated ed25519 keypair for CI and restrict it in <code>~$DEPLOY_USER/.ssh/authorized_keys</code> so the key can only invoke <code>/opt/budgetspin/deploy.sh</code>:
+<pre class="text"><code>restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 AAAA... budgetspin-ci</code></pre>
+Verify that <code>ssh -i &lt;ci-key&gt; $DEPLOY_USER@$SERVER_TS_HOST bash</code> is rejected (exit <code>2</code>, no shell).</li>
+<li><strong>GHCR pull-only auth:</strong> create a fine-grained GitHub PAT with <strong><code>read:packages</code> only</strong> and run <code>docker login ghcr.io</code> as <code>$DEPLOY_USER</code> on the server.</li>
+<li><strong>GitHub environment &amp; secrets:</strong> in Settings → Environments → <code>production</code>, configure <code>SSH_DEPLOY_KEY</code>, <code>DEPLOY_KNOWN_HOSTS</code> (pinned server host key verified out-of-band — never TOFU in Actions), <code>DEPLOY_HOST</code>, and <code>DEPLOY_USER</code>.</li>
+<li><strong>Network path decision:</strong> GitHub-hosted <code>ubuntu-latest</code> runners must reach <code>DEPLOY_HOST</code> over SSH. If the server is only reachable inside a private Tailscale tailnet, decide and wire that path (e.g. an ephemeral Tailscale connection or self-hosted runner) before enabling auto-CD. Until then, keep <code>BUDGETSPIN_CD_ENABLED</code> unset/false and deploy via <code>scripts/deploy-prod.sh</code> over Tailscale.</li>
+<li><strong>Enable automatic CD:</strong> set repository variable <code>BUDGETSPIN_CD_ENABLED=true</code> once steps 1–5 are verified.</li>
+</ol>
 <h2 id="ci-image-gate-and-accepted-risks">CI Image Gate And Accepted Risks</h2>
 <p>The image job reports vulnerabilities before enforcing the CRITICAL/HIGH gate. SARIF goes to GitHub code scanning, Trivy JSON is retained for manual DefectDojo import, and syft produces the SBOM.</p>
 <div class="callout"><strong>Gate-only suppression.</strong>
@@ -705,21 +703,31 @@ Risk acceptances live in <code>.trivyignore-gate</code> and apply only to the bl
 </ol>
 <p>At expiry Trivy stops honoring the entry and the gate becomes red again. Remove the entry earlier if a base-image update or runtime change eliminates the finding.</p>
 <h2 id="rollback">Rollback</h2>
-<p>Rollback assumes the previous commit is still available in git.</p>
-<div id="cb25" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> log <span class="at">--oneline</span> <span class="at">-5</span></span>
-<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> checkout <span class="op">&lt;</span>known-good-commit<span class="op">&gt;</span></span>
-<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb25-5"><a href="#cb25-5" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span> <span class="at">--remove-orphans</span></span></code></pre></div>
-</div>
-<p>After rollback, verify:</p>
-<div id="cb26" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml ps</span>
-<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
+<p>Every pushed <code>main</code> build produces an immutable image tag (<code>sha-&lt;7hex&gt;</code>) in GHCR and stays cached on the server after deploy. Rollback re-deploys a known-good tag without rebuilding.</p>
+<h3>Primary path (GitHub Actions UI — Phase 5)</h3>
+<ol type="1">
+<li>Identify the last known-good tag from <code>/opt/budgetspin/deploy-history.log</code> on the server or from GHCR / previous green <code>Deploy</code> runs.</li>
+<li>In GitHub: <strong>Actions → Deploy → Run workflow</strong> → enter <code>tag = sha-&lt;7hex&gt;</code> → <strong>Run workflow</strong>. (Deliberately not gated by <code>BUDGETSPIN_CD_ENABLED</code>, so rollback still works if automatic CD is turned off during an incident.)</li>
+</ol>
+<h3>Break-glass path (GitHub Actions or GHCR down)</h3>
+<pre class="bash"><code># On the server, check recent deployed tags and locally cached images:
+tail -n 10 /opt/budgetspin/deploy-history.log
+docker images ghcr.io/mateodaneri/budget-spin
+
+# Roll back locally without hitting GHCR:
+/opt/budgetspin/deploy.sh --no-pull sha-&lt;known-good&gt;
+
+# Or remotely from a human workstation:
+BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;known-good&gt; ./scripts/deploy-prod.sh</code></pre>
+<h3>Schema compatibility (expand/contract — Phase 6)</h3>
+<p>Because migrations run in a separate one-shot step while the old container still serves, and rollback restarts an older app image against the current SQLite schema, keep migrations <strong>expand/contract</strong>:</p>
+<ol type="1">
+<li><strong>Expand:</strong> add new nullable columns/tables first so both old and new app versions work against the schema.</li>
+<li><strong>Migrate &amp; deploy:</strong> ship the new app code using the new schema.</li>
+<li><strong>Contract:</strong> drop obsolete columns/tables only in a later release after rollback to the pre-expand image is no longer needed.</li>
+</ol>
+<p>If a release already applied an incompatible schema change, restore the matching pre-deploy backup from <code>/app/data/backups/</code> (see <a href="#production-data">Production Data</a>) before starting the older tag.</p>
+<div class="callout warn"><strong>Live rehearsal pending:</strong> timed rollback drill (<code>sha-N</code> → <code>sha-N-1</code> via <code>workflow_dispatch</code> and <code>--no-pull</code> break-glass) has not yet been executed on the live server. Record observed MTTR here once rehearsed.</div>
 <h2 id="promote-dev-data-to-production">Promote Dev Data To Production</h2>
 <div class="callout danger"><strong>This replaces the complete production database.</strong>
 It does not merge records. Back up production first and avoid writing new records during promotion.</div>
@@ -818,6 +826,14 @@ docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail
 <code>password_hash</code>/<code>password_salt</code> for <code>users.id = &apos;mdaneri&apos;</code>.
 Re-check the source volume instead of creating a new password.</div>
 <h2 id="production-data">Production Data</h2>
+<h3>Automatic pre-deploy backups (Phase 6)</h3>
+<p>Before every deploy, <code>/opt/budgetspin/deploy.sh</code> runs SQLite <code>VACUUM INTO</code> via <code>node:sqlite</code>, writes <code>/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;.sqlite</code> inside <code>budgetspin-prod-data</code> (mode <code>0600</code>, dir <code>0700</code>), verifies <code>PRAGMA integrity_check</code>, and keeps the newest <code>${BUDGETSPIN_BACKUP_KEEP:-10}</code> files. If backup fails when an existing DB is present, the deploy aborts before <code>pull</code> and <code>migrate</code>.</p>
+<div class="callout warn"><strong>Off-host backups remain separate.</strong> Volume-local pre-deploy backups protect against failed migrations or app bugs, not host disk loss.</div>
+<p>List and copy out a pre-deploy backup:</p>
+<pre class="bash"><code>docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app ls -la /app/data/backups
+docker compose --env-file .env.production -f docker-compose.prod.yml cp \
+  "app:/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;.sqlite" ./restore.sqlite</code></pre>
+<h3>Ad-hoc manual backup and restore</h3>
 <p>Before destructive operations or risky migrations, create a SQLite
 backup from inside the app container. This uses SQLite
 <code>VACUUM INTO</code> through Node’s <code>node:sqlite</code> module,
@@ -1010,6 +1026,26 @@ docker rm budgetspin-gmail-scheduler budgetspin-splitwise-scheduler</code></pre>
 <tr><td>200 but <code>status = 'error'</code></td><td>items in quarantine</td><td>see <a href="#quarantine">Quarantine</a>.</td></tr>
 <tr><td>200, <code>inserted = 0</code> for days</td><td>possibly a changed bank e-mail format</td><td>no automatic watchdog exists; compare with the mailbox.</td></tr>
 </table>
+<h2 id="observability">Observability And Log Rotation</h2>
+<h3>Container log rotation (Phase 7)</h3>
+<p><code>docker-compose.prod.yml</code> (<code>app</code>, <code>ingest</code>, <code>splitwise-ingest</code>) and <code>docker-compose.monitoring.yml</code> (<code>uptime-kuma</code>) enforce Docker's <code>json-file</code> driver with <code>max-size: "10m"</code> and <code>max-file: "5"</code> (50 MB max per container), keeping logs as bounded operational evidence without risking disk exhaustion.</p>
+<h3>Uptime Kuma (<code>docker-compose.monitoring.yml</code>)</h3>
+<p>Uptime Kuma runs as a <strong>separate</strong> Compose project (<code>-p budgetspin-monitoring</code>) so monitoring stays online across app deploys. It publishes no host port, sits behind Traefik at <code>${UPTIME_KUMA_HOSTNAME:-uptime.ts.local}</code>, sets <code>no-new-privileges:true</code>, and persists monitors and alert channel tokens in the <code>uptime-kuma-data</code> volume (treat that volume as sensitive and back it up).</p>
+<div class="callout warn"><strong>One-time live server setup (pending execution):</strong> resolve and pin the verified Uptime Kuma image digest on the server before first start, then run the failure drill.</div>
+<ol type="1">
+<li>Resolve and pin the digest on the server (never copy an unverified digest):
+<pre class="bash"><code>docker buildx imagetools inspect louislam/uptime-kuma:1.23.16
+# Update docker-compose.monitoring.yml image: to louislam/uptime-kuma:1.23.16@sha256:&lt;verified-digest&gt;</code></pre>
+</li>
+<li>Add <code>100.x.y.z uptime.ts.local</code> (matching <code>UPTIME_KUMA_HOSTNAME</code>) to <code>/etc/hosts</code> on the Mac.</li>
+<li>Start the monitoring stack on the server:
+<pre class="bash"><code>docker compose -p budgetspin-monitoring --env-file .env.production \
+  -f docker-compose.monitoring.yml up -d</code></pre>
+</li>
+<li>In the Uptime Kuma UI, configure an HTTP(S) monitor for BudgetSpin's <code>/login</code> endpoint and attach a free notification channel (Telegram or email).</li>
+<li><strong>Verification drill (pending live):</strong> stop <code>app</code> (<code>docker compose --env-file .env.production -f docker-compose.prod.yml stop app</code>), confirm the alert arrives, then bring <code>app</code> back up.</li>
+</ol>
+<p><em>Future option noted:</em> Loki + Grafana for centralized log retention and querying.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <p>Check production config rendering:</p>
 <div id="cb29" class="sourceCode">

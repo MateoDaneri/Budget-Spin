@@ -1,7 +1,19 @@
+# Log rotation for every service: logs are evidence, but unbounded json-file
+# logs fill the disk. 5 x 10 MB per container, deliberate retention (Phase 7).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   app:
-    build: .
+    # Build once in CI, deploy the same artifact (Phase 4). The server never
+    # builds: scripts/server-deploy.sh exports BUDGETSPIN_TAG=sha-<hex>.
+    # `latest` is only a fallback for ad-hoc commands; deploys always pin a tag.
+    image: ghcr.io/mateodaneri/budget-spin:${BUDGETSPIN_TAG:-latest}
     restart: unless-stopped
+    logging: *default-logging
     init: true
     env_file:
       - path: .env.production
@@ -9,13 +21,14 @@ services:
     environment:
       DATABASE_PATH: /app/data/budgetspin.sqlite
       NODE_ENV: production
+    # Migrations are NOT run here: the deploy script runs them as an explicit
+    # one-shot step before `up -d` (Phase 6), so a restart never migrates.
     command: >
       sh -c 'if [ -z "$$BUDGETSPIN_AUTH_SECRET" ]; then
       echo "BUDGETSPIN_AUTH_SECRET is required" >&2;
       exit 1;
       fi;
-      node migrate.mjs &&
-      node server.js'
+      exec node server.js'
     volumes:
       - budgetspin-prod-data:/app/data
     networks:
@@ -47,6 +60,7 @@ services:
     profiles:
       - ingest
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       - app
     environment:
@@ -74,6 +88,7 @@ services:
     profiles:
       - splitwise-ingest
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       - app
     environment:
