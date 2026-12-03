@@ -516,6 +516,32 @@ Common failures:
   server Tailscale IP.
 - Resolves but Traefik 404 → verify hostname, entrypoint, TLS, labels, network.
 
+## Database migrations and recovery
+
+Schema changes are applied by `src/db/migrator.ts` (bundled into `/app/migrate.mjs` with zero external `.sql` files) and recorded in `schema_migrations(name, applied_at, checksum)`. Each `checksum` is the SHA-256 digest of the migration's declared canonical descriptor (`migration.source` — its SQL or serialized declarative step list); it catches accidental edits to an applied migration's declared source or ledger tampering, while full code/bundle integrity rests on the immutable container image. Legacy rows written before checksums existed (such as `payment_method_backfill`) keep `checksum = NULL` and are not re-verified or re-run.
+
+Inspect the applied schema ledger on the server (read-only):
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app \
+  node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/budgetspin.sqlite', { readOnly: true }); console.table(db.prepare('SELECT name, applied_at, checksum FROM schema_migrations ORDER BY applied_at, rowid').all()); db.close();"
+```
+
+Run migrations explicitly (for example on a rehearsal copy before upgrading production):
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app node /app/migrate.mjs
+```
+
+Failure modes and recovery:
+- **`MigrationChecksumError` (startup fails closed):** an already-applied migration's declared `source` in the image does not match the `checksum` stored in `schema_migrations`. **Never** overwrite the stored checksum in SQLite to silence the error. Instead:
+  1. Confirm which image SHA/commit is deployed (`git log -1` / container image metadata) and inspect `schema_migrations` with the read-only query above.
+  2. If a released migration's `source` was edited by mistake in a new build, revert that edit and ship the intended change as a new numbered migration instead.
+  3. If the database ledger itself was altered unexpectedly, stop the app, preserve a forensic copy of the current SQLite file (`-wal`/`-shm` included via `VACUUM INTO` or while stopped), and restore the latest verified pre-deploy backup.
+- **Interrupted resumable migration (e.g., `payment_method_backfill`, OBS-012):** non-transactional migrations process bounded chunks (500 rows) and record their `schema_migrations` marker only after all remaining rows are processed. If the container stops mid-pass, no corrupt partial transaction is left behind; re-running `node /app/migrate.mjs` (or restarting the container) safely resumes the remaining rows until the marker is recorded.
+- **Failed transactional migration:** every transactional migration executes inside `BEGIN IMMEDIATE … COMMIT` and rolls back completely on error, leaving `schema_migrations` unchanged. Take a backup before retrying or rolling back the image.
+- **Image rollback with newer ledger rows:** `schema_migrations` rows whose names are unknown to an older image build are preserved and ignored so rolling back to a previous compatible image does not fail on unknown future markers.
+
 ## Visa statement summaries
 
 The Itaú IMAP pass also scans Visa statement emails using a **separate** mailbox

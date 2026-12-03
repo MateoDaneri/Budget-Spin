@@ -1,3 +1,4 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- Test-only temporary SQLite files in os.tmpdir(). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,7 +57,7 @@ function expectedSqliteDefault(hasDefault: boolean, value: unknown): string | nu
   throw new Error(`Unsupported schema default value: ${String(value)}`);
 }
 
-function sqlRawExpression(value: { queryChunks: unknown[] }): string {
+function sqlRawExpression(value: { readonly queryChunks: readonly unknown[] }): string {
   return value.queryChunks
     .map((chunk) => {
       if (typeof chunk === "object" && chunk !== null && "value" in chunk && Array.isArray(chunk.value)) {
@@ -453,7 +454,8 @@ describe("versioned SQLite migrations", () => {
     migrate();
     const db = getDb();
 
-    const schemaTables = Object.values(schema).filter((entry): entry is SQLiteTable => is(entry, SQLiteTable));
+    const schemaExports: readonly unknown[] = Object.values(schema);
+    const schemaTables = schemaExports.filter((entry): entry is SQLiteTable => is(entry, SQLiteTable));
     const schemaConfigs = schemaTables.map((table) => getTableConfig(table));
 
     const dbTables = db

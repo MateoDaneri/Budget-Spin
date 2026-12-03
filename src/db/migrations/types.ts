@@ -13,10 +13,12 @@ import type { DatabaseSync } from "node:sqlite";
  *   the next start. Used where SQLite on the production disk cannot do the work
  *   in one transaction (OBS-012) or where a step manages its own transaction.
  *
- * `source` is the canonical text of what the migration executes (its SQL, or a
- * JSON rendering of its declarative steps). Its SHA-256 is recorded on apply and
- * verified on every start: editing an applied migration fails closed. Never edit
- * a released migration; add a new one.
+ * `source` is the migration's declared canonical DDL/step descriptor (its SQL,
+ * or a JSON rendering of its declarative steps). Its SHA-256 is recorded on
+ * apply and verified on every start to detect edits to an applied migration's
+ * declared source or ledger tampering (fail closed). The checksum covers
+ * `source` only and does not hash arbitrary TypeScript helper code outside
+ * `source`. Never edit a released migration; add a new one.
  */
 export type Migration = {
   version: number;

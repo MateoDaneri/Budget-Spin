@@ -14,8 +14,12 @@ import { hasColumn, rollbackQuietly } from "./migrations/helpers";
  * can attest which code produced it, so it is not verified).
  *
  * On every run, before applying anything, each recorded migration that has a
- * checksum is compared with the code: any difference throws (fail closed), so an
- * edited migration never runs against a database that applied the old one.
+ * checksum is compared against the SHA-256 of its declared canonical descriptor
+ * (`migration.source` — its SQL or serialized declarative step list): any
+ * difference throws (fail closed), catching accidental edits to an applied
+ * migration's declared DDL/steps or tampering in `schema_migrations`. Checksums
+ * cover `migration.source` only; they do not hash arbitrary TypeScript helper
+ * code outside `source` (bundle integrity is enforced by the immutable image).
  * Ledger rows for names this build does not know (a newer release, then a
  * rollback) are kept and ignored, so a previous image can still start.
  */
@@ -31,8 +35,9 @@ export type AppliedMigration = {
 export class MigrationChecksumError extends Error {
   constructor(name: string, recorded: string, current: string) {
     super(
-      `Migration "${name}" was applied with checksum ${recorded} but this build has ${current}. ` +
-        "An applied migration was edited; restore it and put the change in a new migration."
+      `Migration "${name}" was applied with source checksum ${recorded} but this build has ${current}. ` +
+        "The applied migration's declared source or the schema_migrations ledger changed; " +
+        "do not overwrite the checksum—verify the deployed image version or add a new migration."
     );
     this.name = "MigrationChecksumError";
   }

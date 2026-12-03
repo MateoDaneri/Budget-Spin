@@ -145,7 +145,7 @@ imported but only purchases enter the calculation.
 | `bills`, `bill_payments` | Monthly checklist of bills paid by hand (`/bills`): a bill repeats every month (optional amount + currency together, optional due day 1-31); paid is one row per bill + month with a server timestamp. Removing a bill hides it from later months but keeps months where it was paid. Never enters the real net or balance (the money is counted by notices and adjustments) |
 | `contacts` | Named transfer destinations (`/transactions` → "Name"): last digits (unique per user; the bank name is not part of the key), name, own-account flag. Digits are re-read from the stored transfer. Display only: no effect on totals |
 | `card_payments` | "Aviso de pago de tarjeta de crédito" by Message-ID and date only (the notice body is an image, no amount). Shown on `/bills`; never counted |
-| `schema_migrations` | Versioned migration ledger (`name`, `applied_at`, `checksum`) owned by `src/db/migrator.ts`. Records ordered TS migrations (`0001_baseline_tables`, `0002_legacy_column_convergence`, `payment_method_backfill`) with SHA-256 checksums that fail closed on drift; preserves legacy `payment_method_backfill` rows with `checksum = NULL` (see BITACORA OBS-012) |
+| `schema_migrations` | Versioned migration ledger (`name`, `applied_at`, `checksum`) owned by `src/db/migrator.ts`. Records ordered TS migrations (`0001_baseline_tables`, `0002_legacy_column_convergence`, `payment_method_backfill`) with SHA-256 checksums over each migration's declared `source` descriptor (DDL/step spec; not arbitrary TS helpers outside `source`), failing closed on drift; preserves legacy `payment_method_backfill` rows with `checksum = NULL` (see BITACORA OBS-012) |
 | `transaction_reviews` | Confirm/discard decision per transaction; the original import row is kept, the effective status is the decision if any |
 | `ingest_cursors`, `ingest_runs` | IMAP cursor per mailbox identity hash; one row per ingest pass (counts, `ok`/`error`, fixed error text) |
 | `splitwise_sync_account`, `splitwise_imports` | Pinned Splitwise account + last sync time, update watermark (`updated_watermark`) and last full pass (`full_synced_at`); expenses by account and expense ID (shares as decimal strings) |
@@ -278,8 +278,11 @@ the one thing that can't be rebuilt — back up before destructive operations.
   and ordered TypeScript modules in `src/db/migrations/` (bundled directly into
   `migrate.mjs` with zero external `.sql` files). Transactional migrations use
   `BEGIN IMMEDIATE … COMMIT`, resumable migrations preserve OBS-012 chunked
-  execution, SHA-256 checksums fail closed on drift, and `tests/migrations.test.ts`
-  enforces bidirectional parity between `src/db/schema.ts` and SQLite.
+  execution, SHA-256 checksums over each migration's declared `source`
+  descriptor fail closed on drift (bundle integrity of helper code remains
+  enforced by the immutable image), and `tests/migrations.test.ts` enforces
+  bidirectional parity between `src/db/schema.ts` and SQLite. Operational
+  inspection and recovery steps are in `RUNBOOK`.
 
 ## Resume next — exact state as of 2026-06-23
 Phase 3 PR #15 **merged** 2026-06-22 (the undici `CVE-2026-12151` risk
