@@ -50,7 +50,12 @@ allow/deny decision is `decideAccess` in `src/auth/access-policy.ts` (default
 closed). Without a session a page redirects to `/login?next=…` and an API path
 gets **401 JSON**. Only `/api/ingest/itau` and `/api/ingest/splitwise` skip the
 session (exact path match) because they check their own bearer token.
-`/api/fx-rate` also checks the session itself. Form and login errors travel as
+`/api/fx-rate` also checks the session itself. The proxy verifies the session
+cookie's HMAC with `crypto.subtle.verify` (constant time; strict base64url
+decoding in `src/auth/session-token.ts`, malformed values fail closed). Every
+server action, including all of `src/actions/forms.ts`, checks
+`getCurrentSession()` itself (defense in depth behind the proxy; branch
+`neon/fix-app-security-hardening`, not merged yet). Form and login errors travel as
 fixed codes in `?error=` and pages map them to fixed text
 (`src/actions/error-codes.ts`); the query value is never rendered.
 
@@ -130,7 +135,7 @@ imported but only purchases enter the calculation.
 | `src/ingest/ingest-itau.ts` | One ingest pass over IMAP (the only mail provider; the Gmail API / OAuth path was removed): processes candidates, inserts as `pending` (dedup by Message-ID), writes an `ingest_runs` row |
 | `src/ingest/imap.ts`, `imap-quarantine.ts` | Read-only IMAP by UID window (500 UIDs, 1 MiB per message, up to 10 windows per pass); cursor = `UIDVALIDITY` + last UID in `ingest_cursors`; private JSON quarantine (UID + reason, max 1000) |
 | `src/ingest/itau-parser.ts`, `itau-transfer.ts` | Pure parsers. Candidate = sender address in the bank's domain + subject pattern. Defines the fixed quarantine reasons |
-| `src/ingest/sender-auth.ts` | Pure parser of `Authentication-Results` (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict `pass` / `fail` / `none`; trusted authserv-id from `ITAU_IMAP_AUTHSERV_ID`. Observation only (MEJ-002) |
+| `src/ingest/sender-auth.ts` | Pure parser of `Authentication-Results` (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict `pass` / `fail` / `none`; trusted authserv-id from `ITAU_IMAP_AUTHSERV_ID`. Mode from `ITAU_IMAP_SENDER_AUTH_MODE`: `observe` (default) or opt-in `enforce` (MEJ-002) |
 | `src/ingest/trigger-token.ts` | Bearer token for the trigger routes, from `INGEST_TOKEN` or the private file `/app/data/ingest-token`; invalid or placeholder value → routes answer 503 |
 | `src/splitwise/*` | Client (pagination with a time budget and page cap, no item ceiling), credential (env or private file), snapshot store, activity/balance store, `syncSplitwise()` (chooses a full or incremental pass; details in `RUNBOOK`) |
 | `src/finance/actual-spending.ts`, `src/actions/reconciliation.ts` | Observed spending and pair rejection (see `FINANCIAL-RULES`) |
@@ -216,11 +221,17 @@ observation mode):
 - **Shown:** `/transactions` labels `fail` ("Sender check failed") and `none`
   ("Sender unverified") per row and counts pending notices that are not `pass`
   in the page header.
-- **Still not enforced:** nothing is blocked or quarantined, and totals are
-  unchanged by the verdict. A forged notice still counts in observed spending
-  until discarded. Compensating control: review pending notices, starting with
-  the labelled ones, before relying on the totals. Enforcement is pending a
-  decision after checking real notices (MEJ-002).
+- **Not enforced by default:** in the default `observe` mode nothing is blocked
+  or quarantined, and totals are unchanged by the verdict. A forged notice still
+  counts in observed spending until discarded. Compensating control: review
+  pending notices, starting with the labelled ones, before relying on the
+  totals.
+- **Opt-in enforcement** (branch `neon/fix-app-security-hardening`, not merged
+  yet): `ITAU_IMAP_SENDER_AUTH_MODE=enforce` quarantines every bank notice
+  (purchase, transfer, bill payment, card payment) whose verdict is not `pass`,
+  with reason `unauthenticated`, before it is parsed or inserted. Unset/blank =
+  `observe`; any other value fails the pass before fetching mail. Turning it on
+  is pending a decision after checking real notices (MEJ-002, `RUNBOOK`).
 
 - Other boundaries in the code: the trigger token can only start a pass (it
   never reads data); provider error text is not persisted (fixed strings in

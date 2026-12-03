@@ -29,8 +29,11 @@ import {
 } from "@/src/db/repository";
 import { parseMoneyToMinor } from "@/src/finance/money";
 import { FormError, formErrorCode } from "@/src/actions/error-codes";
+import { getCurrentSession } from "@/src/auth/session";
 
 export async function saveCategoryAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     const id = optionalNumber(formData.get("id"));
     const name = requiredString(formData.get("name"), "Category name");
@@ -47,6 +50,8 @@ export async function saveCategoryAction(formData: FormData) {
 }
 
 export async function deactivateCategoryAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     deactivateCategory(requiredNumber(formData.get("id"), "Category id"));
     revalidatePath("/");
@@ -59,6 +64,8 @@ export async function deactivateCategoryAction(formData: FormData) {
 }
 
 export async function saveExpenseGroupAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     upsertExpenseGroup({
       id: optionalNumber(formData.get("id")),
@@ -74,6 +81,8 @@ export async function saveExpenseGroupAction(formData: FormData) {
 }
 
 export async function deactivateExpenseGroupAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     deactivateExpenseGroup(requiredNumber(formData.get("id"), "Family id"));
     revalidatePath("/");
@@ -89,6 +98,8 @@ export async function deactivateExpenseGroupAction(formData: FormData) {
 }
 
 export async function saveIncomeAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     const currencies = listCurrencies();
     const baseCurrency = getBaseCurrency();
@@ -127,6 +138,8 @@ export async function saveIncomeAction(formData: FormData) {
 }
 
 export async function deleteIncomeAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     deleteIncomeItem(requiredNumber(formData.get("id"), "Income id"));
     revalidatePath("/");
@@ -139,6 +152,8 @@ export async function deleteIncomeAction(formData: FormData) {
 }
 
 export async function saveExpenseAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     const currencies = listCurrencies();
     const baseCurrency = getBaseCurrency();
@@ -179,6 +194,8 @@ export async function saveExpenseAction(formData: FormData) {
 }
 
 export async function deleteExpenseAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     deleteRecurringExpense(requiredNumber(formData.get("id"), "Expense id"));
     revalidatePath("/");
@@ -191,31 +208,42 @@ export async function deleteExpenseAction(formData: FormData) {
 }
 
 export async function reorderExpenseCategoriesAction(categoryIds: number[]) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   reorderExpenseCategories(categoryIds);
   revalidatePath("/");
   revalidatePath("/expenses");
 }
 
 export async function saveCurrencySettingsAction(formData: FormData) {
-  const newCode = optionalString(formData.get("newCode"));
+  if (!(await getCurrentSession())) redirect("/login");
 
-  if (newCode) {
-    saveCurrency({
-      code: newCode.toUpperCase(),
-      name: requiredString(formData.get("newName"), "Currency name"),
-      symbol: requiredString(formData.get("newSymbol"), "Currency symbol"),
-      minorUnit: requiredNumber(formData.get("newMinorUnit"), "Minor unit"),
-      isBase: false
-    });
+  try {
+    const newCode = optionalString(formData.get("newCode"));
+
+    if (newCode) {
+      saveCurrency({
+        code: parseCurrencyCode(newCode),
+        name: boundedString(formData.get("newName"), "Currency name", MAX_CURRENCY_NAME_LENGTH),
+        symbol: boundedString(formData.get("newSymbol"), "Currency symbol", MAX_CURRENCY_SYMBOL_LENGTH),
+        minorUnit: parseMinorUnit(formData.get("newMinorUnit")),
+        isBase: false
+      });
+    }
+
+    setBaseCurrency(requiredString(formData.get("baseCurrency"), "Base currency"));
+    revalidatePath("/");
+    revalidatePath("/setup");
+  } catch (error) {
+    redirectWithError("/setup", error);
   }
 
-  setBaseCurrency(requiredString(formData.get("baseCurrency"), "Base currency"));
-  revalidatePath("/");
-  revalidatePath("/setup");
   redirect("/setup");
 }
 
 export async function savePlanAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     const currencies = listCurrencies();
     const baseCurrency = getBaseCurrency();
@@ -241,6 +269,8 @@ export async function savePlanAction(formData: FormData) {
 }
 
 export async function deletePlanAction(formData: FormData) {
+  if (!(await getCurrentSession())) redirect("/login");
+
   try {
     deleteFinancialPlan(requiredNumber(formData.get("id"), "Plan id"));
     revalidatePath("/plans");
@@ -252,9 +282,11 @@ export async function deletePlanAction(formData: FormData) {
 }
 
 export async function savePlanItemAction(formData: FormData) {
-  const planId = requiredNumber(formData.get("planId"), "Plan id");
+  if (!(await getCurrentSession())) redirect("/login");
 
+  let planId: number;
   try {
+    planId = requiredNumber(formData.get("planId"), "Plan id");
     const currencies = listCurrencies();
     const baseCurrency = getBaseCurrency();
     const currencyCode = requiredString(formData.get("currencyCode"), "Currency");
@@ -279,9 +311,11 @@ export async function savePlanItemAction(formData: FormData) {
 }
 
 export async function togglePlanItemAction(formData: FormData) {
-  const planId = requiredNumber(formData.get("planId"), "Plan id");
+  if (!(await getCurrentSession())) redirect("/login");
 
+  let planId: number;
   try {
+    planId = requiredNumber(formData.get("planId"), "Plan id");
     setPlanItemDone(
       requiredNumber(formData.get("id"), "Plan item id"),
       optionalString(formData.get("isDone")) === "true"
@@ -295,9 +329,11 @@ export async function togglePlanItemAction(formData: FormData) {
 }
 
 export async function deletePlanItemAction(formData: FormData) {
-  const planId = requiredNumber(formData.get("planId"), "Plan id");
+  if (!(await getCurrentSession())) redirect("/login");
 
+  let planId: number;
   try {
+    planId = requiredNumber(formData.get("planId"), "Plan id");
     deletePlanItem(requiredNumber(formData.get("id"), "Plan item id"));
     revalidatePath("/plans");
   } catch (error) {
@@ -365,6 +401,39 @@ function parseCustomRecurrence(formData: FormData, frequency: Frequency) {
     customDayOfMonth,
     customDayOfWeek
   };
+}
+
+// Currency fields from /setup (MEJ-007): fixed codes, never the submitted text.
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+const MINOR_UNIT = /^[0-6]$/;
+const MAX_CURRENCY_NAME_LENGTH = 64;
+const MAX_CURRENCY_SYMBOL_LENGTH = 8;
+
+function parseCurrencyCode(value: string) {
+  const code = value.toUpperCase();
+  if (!CURRENCY_CODE.test(code)) {
+    throw new FormError("invalid-currency-code", "Currency code");
+  }
+
+  return code;
+}
+
+function parseMinorUnit(value: FormDataEntryValue | null) {
+  const raw = requiredString(value, "Minor unit");
+  if (!MINOR_UNIT.test(raw)) {
+    throw new FormError("invalid-minor-unit", "Minor unit");
+  }
+
+  return Number(raw);
+}
+
+function boundedString(value: FormDataEntryValue | null, label: string, maxLength: number) {
+  const parsed = requiredString(value, label);
+  if (parsed.length > maxLength) {
+    throw new FormError("invalid-currency-details", label);
+  }
+
+  return parsed;
 }
 
 function requiredString(value: FormDataEntryValue | null, label: string) {

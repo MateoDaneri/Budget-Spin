@@ -18,7 +18,10 @@ export const FORM_ERROR_MESSAGES = {
   "invalid-recurrence": "The custom recurrence is not valid. Check the interval (1 to 120) and the day.",
   "general-family-locked": "The General expense family cannot be deactivated.",
   "invalid-signed-amount": "Enter a decimal amount without thousands separators, with at most the currency's decimals. Use a leading minus for money out.",
-  "invalid-date": "Enter a valid date that is not in the future."
+  "invalid-date": "Enter a valid date that is not in the future.",
+  "invalid-currency-code": "Currency code must be exactly three letters, like GBP.",
+  "invalid-currency-details": "Currency name must be at most 64 characters and the symbol at most 8.",
+  "invalid-minor-unit": "Minor unit must be a whole number from 0 to 6."
 } as const;
 
 export type FormErrorCode = keyof typeof FORM_ERROR_MESSAGES | "unexpected";

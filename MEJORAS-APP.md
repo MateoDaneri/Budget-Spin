@@ -26,7 +26,7 @@ Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src
 ## MEJ-002 — Autenticar el remitente de los avisos del banco
 Importación · autenticidad del origen · Prioridad media · Antes de activar la importación · `src/ingest/itau-parser.ts` (`isItauAviso`), `src/ingest/itau-transfer.ts` (`isItauTransfer`), `src/ingest/imap.ts`
 
-**Estado:** modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El texto de abajo queda como historia del hallazgo.
+**Estado:** modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (`ITAU_IMAP_SENDER_AUTH_MODE=enforce`) está implementado en la rama `neon/fix-app-security-hardening`, sin mergear; por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.
 
 - **Qué:** antes de importar un aviso, exigir que el correo esté autenticado por el proveedor que lo recibió: `dkim=pass` (y/o `dmarc=pass`) alineado con el dominio del banco, leído del encabezado `Authentication-Results` que agrega el propio buzón. Hoy un aviso se acepta solo porque la dirección de `From` termina en el dominio del banco y el asunto coincide con un patrón.
 - **Por qué:**
@@ -45,7 +45,12 @@ Importación · autenticidad del origen · Prioridad media · Antes de activar l
   - No bloquea, no manda a cuarentena y no cambia totales: el gasto observado es el mismo con o sin veredicto.
   - `/transactions` muestra *Sender check failed* (`fail`) o *Sender unverified* (`none`) por fila, y un contador *N pending unverified* en la cabecera. Nada para `pass` ni para filas antiguas.
   - Tests: `tests/sender-auth.test.ts` (parser, alineación, selección del encabezado) y `tests/ingest-itau.test.ts` (veredicto guardado, encabezado inferior falsificado, gasto observado sin cambios).
-  - Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si los que fallan van a cuarentena con un motivo nuevo (p. ej. `unauthenticated`).
+  - Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si se activa el modo de bloqueo (abajo).
+- **Implementado (modo de bloqueo opcional, rama `neon/fix-app-security-hardening`, sin mergear):**
+  - `ITAU_IMAP_SENDER_AUTH_MODE` (`readSenderAuthMode` en `src/ingest/sender-auth.ts`): sin definir o vacía = `observe` (lo de arriba, sin cambios); `enforce` = bloqueo. Se ignoran espacios y mayúsculas. Cualquier otro valor (p. ej. `enforced`) hace fallar la pasada antes de descargar correo: un error de tipeo no puede dejar el control más débil de lo pedido sin que se note.
+  - Con `enforce`, todo candidato (compra, transferencia, pago de servicios y pago de tarjeta) cuyo veredicto no sea `pass` va a la cuarentena con el motivo nuevo `unauthenticated` antes de parsearlo o insertarlo: no entra en el gasto observado ni en los pagos de tarjeta. El correo que no es un aviso del banco se sigue ignorando sin cuarentena.
+  - Lo retenido se reintenta en cada pasada como el resto de la cuarentena: sigue retenido mientras el modo sea `enforce` y se importa si se vuelve a `observe`.
+  - Tests: `tests/sender-auth.test.ts` (lectura del modo, valor inválido) y `tests/ingest-itau.test.ts` (`observe` igual que antes, `fail`/`none` a cuarentena con `unauthenticated`, `pass` importado, los cuatro tipos de aviso, reintento, gasto observado).
 
 ## MEJ-003 — Emparejamiento más flexible y confirmación manual de pares
 Conciliación · gasto observado · Prioridad baja · Al final del proyecto · `src/finance/actual-spending.ts`, `src/actions/reconciliation.ts`, tabla `import_pair_exclusions`
@@ -124,3 +129,9 @@ Server actions · mensajes de error · Prioridad baja · Al final del proyecto �
   - Formularios: `missing-field`, `invalid-number`, `invalid-option`, `unknown-currency`, `invalid-amount`, `invalid-fx-rate`, `invalid-recurrence`, `general-family-locked`. Login: `invalid-credentials` (el mismo para usuario inexistente y contraseña incorrecta), `missing-field`, `password-mismatch`, `weak-password`, `setup-failed`.
   - Gastos, ingresos, planes y login traducen el código con `formErrorMessage` / `loginErrorMessage`; un valor desconocido muestra un genérico y el parámetro nunca se renderiza. Categorías recibe el código pero no lo muestra (igual que antes).
   - Tests: `tests/error-codes.test.ts` (mapa, texto armado nunca reflejado, acciones que redirigen con código).
+- **Completado (rama `neon/fix-app-security-hardening`, sin mergear):**
+  - Categorías y Setup ahora muestran el mensaje fijo de `formErrorMessage` (mismo patrón que gastos y facturas); el parámetro nunca se renderiza.
+  - `saveCurrencySettingsAction` (Setup) pasa por `try/catch` y redirige con código: `invalid-currency-code` (código distinto de tres letras A–Z), `invalid-minor-unit` (no es un entero de 0 a 6), `invalid-currency-details` (nombre de más de 64 caracteres o símbolo de más de 8), `missing-field`; cualquier otro error, `unexpected`. Antes una excepción ahí no tenía manejo.
+  - Las acciones de ítems de plan leen `planId` dentro del `try`: un `planId` inválido redirige con `invalid-number` en vez de lanzar sin manejo.
+  - Todas las acciones de `src/actions/forms.ts` verifican la sesión (`getCurrentSession()`, si no hay, `/login`) como ya hacían las demás acciones: defensa en profundidad por si el proxy se saltea o cambia su `matcher`.
+  - Tests: `tests/error-codes.test.ts` (las 15 acciones sin sesión no escriben nada, Setup, `planId` inválido).

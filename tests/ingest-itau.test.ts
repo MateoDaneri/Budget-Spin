@@ -37,6 +37,7 @@ afterEach(() => {
   delete process.env.ITAU_IMAP_USER;
   delete process.env.ITAU_IMAP_PASSWORD;
   delete process.env.ITAU_IMAP_AUTHSERV_ID;
+  delete process.env.ITAU_IMAP_SENDER_AUTH_MODE;
 });
 
 function aviso(overrides: Partial<ItauEmailInput> = {}): ItauEmailInput {
@@ -302,5 +303,110 @@ describe("sender authentication (MEJ-002, observation mode)", () => {
     const withoutVerdicts = calculateActualMonth("2026-06", rows.map((row) => ({ ...row, senderAuth: null })), [], minorUnits);
     expect(observed).toEqual(withoutVerdicts);
     expect(observed.totals).toEqual([{ currency: "UYU", amountMinor: 3 * 19900 }]);
+  });
+});
+
+describe("sender authentication enforcement (MEJ-002, ITAU_IMAP_SENDER_AUTH_MODE)", () => {
+  const RECEIVER = "mx.receiver.example";
+  const PASS = ` ${RECEIVER}; spf=pass smtp.mailfrom=itau.com.uy; dkim=pass (good signature) header.d=itau.com.uy; dmarc=pass header.from=itau.com.uy`;
+  const FAIL = ` ${RECEIVER}; spf=fail smtp.mailfrom=itau.com.uy; dkim=none; dmarc=fail (p=REJECT) header.from=itau.com.uy`;
+  // Synthetic notices of every imported kind.
+  const transfer = (overrides: Partial<ItauEmailInput>) => aviso({ subject: "Aviso transferencia realizada", from: "notificaciones@itau.com.uy", html: "<p>Transferencia realizada desde la cuenta ****0000</p><p>Importe: 123.45 URGP</p><p>Cuenta destino: EJEMPLO</p>", ...overrides });
+  const billPayment = (overrides: Partial<ItauEmailInput>) => aviso({ subject: "Pago realizado", html: "PAGO REALIZADO.<br>Cuenta origen terminada en ...0000.<br>Monto: USD 21.37.<br>Pago a RED EJEMPLO.<br>", ...overrides });
+  const cardPayment = (overrides: Partial<ItauEmailInput>) => aviso({ subject: "Aviso de pago de tarjeta de credito", date: new Date("2026-11-07T16:19:33Z"), html: "<img src='cid:x'>", ...overrides });
+
+  it("observe mode (unset or explicit) imports fail and none notices exactly as before", async () => {
+    for (const mode of [undefined, "observe", " Observe "]) {
+      if (mode === undefined) delete process.env.ITAU_IMAP_SENDER_AUTH_MODE;
+      else process.env.ITAU_IMAP_SENDER_AUTH_MODE = mode;
+      const tag = mode?.trim() ?? "unset";
+      const summary = await runItauIngest({ fetcher: async () => batch([
+        aviso({ uid: 1, messageId: `<observe-fail-${tag}@example.test>`, authenticationResults: [FAIL] }),
+        aviso({ uid: 2, messageId: `<observe-none-${tag}@example.test>` })
+      ]) });
+      expect(summary).toEqual({ messagesSeen: 2, inserted: 2, skipped: 0 });
+    }
+    expect(listTransactions()).toHaveLength(6);
+    expect(lastRun()).toEqual({ status: "ok", error: null });
+  });
+
+  it("enforce mode quarantines fail and none notices as unauthenticated and imports pass notices", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforce";
+    const key = mailboxCursorKey(readImapConfigFromEnv()!);
+    const summary = await runItauIngest({ fetcher: async () => batch([
+      aviso({ uid: 1, messageId: "<enforce-fail@example.test>", authenticationResults: [FAIL] }),
+      aviso({ uid: 2, messageId: "<enforce-none@example.test>" }),
+      aviso({ uid: 3, messageId: "<enforce-pass@example.test>", authenticationResults: [PASS] })
+    ]) });
+    expect(summary).toEqual({ messagesSeen: 3, inserted: 1, skipped: 2 });
+    expect(listTransactions()).toEqual([expect.objectContaining({ senderAuth: "pass", amountMinor: 19900 })]);
+    expect(getIngestCursor(key)?.lastUid).toBe(50);
+    expect(readQuarantine(key)).toEqual([
+      { uidValidity: "42", uid: 1, reason: "unauthenticated" },
+      { uidValidity: "42", uid: 2, reason: "unauthenticated" }
+    ]);
+    expect(lastRun()).toEqual({ status: "error", error: "Unrecognized notices retained for review." });
+  });
+
+  it("enforce mode applies to transfers, bill payments and card payments before anything is inserted", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforce";
+    const key = mailboxCursorKey(readImapConfigFromEnv()!);
+    const summary = await runItauIngest({ fetcher: async () => batch([
+      transfer({ uid: 1, messageId: "<enforce-transfer@example.test>", authenticationResults: [FAIL] }),
+      billPayment({ uid: 2, messageId: "<enforce-bill@example.test>" }),
+      cardPayment({ uid: 3, messageId: "<enforce-card@example.test>", authenticationResults: [FAIL] }),
+      transfer({ uid: 4, messageId: "<enforce-transfer-pass@example.test>", authenticationResults: [PASS] }),
+      cardPayment({ uid: 5, messageId: "<enforce-card-pass@example.test>", authenticationResults: [PASS] })
+    ]) });
+    expect(summary).toEqual({ messagesSeen: 5, inserted: 2, skipped: 3 });
+    expect(listTransactions()).toEqual([expect.objectContaining({ kind: "transfer_out", senderAuth: "pass" })]);
+    expect(listCardPayments("2026-11")).toEqual(["2026-11-07T16:19:33.000Z"]);
+    expect(readQuarantine(key)).toEqual([
+      { uidValidity: "42", uid: 1, reason: "unauthenticated" },
+      { uidValidity: "42", uid: 2, reason: "unauthenticated" },
+      { uidValidity: "42", uid: 3, reason: "unauthenticated" }
+    ]);
+  });
+
+  it("enforce mode keeps unauthenticated notices out of observed spending", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforce";
+    await runItauIngest({ fetcher: async () => batch([
+      aviso({ uid: 1, messageId: "<spend-enforce-pass@example.test>", authenticationResults: [PASS] }),
+      aviso({ uid: 2, messageId: "<spend-enforce-fail@example.test>", authenticationResults: [FAIL] }),
+      aviso({ uid: 3, messageId: "<spend-enforce-none@example.test>" })
+    ]) });
+    const minorUnits = new Map(listCurrencies().map((currency) => [currency.code, currency.minorUnit]));
+    const observed = calculateActualMonth("2026-06", listTransactions(Number.MAX_SAFE_INTEGER), [], minorUnits);
+    expect(observed.totals).toEqual([{ currency: "UYU", amountMinor: 19900 }]);
+  });
+
+  it("does not quarantine mail that is not a bank notice, whatever its verdict", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforce";
+    const key = mailboxCursorKey(readImapConfigFromEnv()!);
+    const summary = await runItauIngest({ fetcher: async () => batch([aviso({ uid: 1, subject: "Novedades de Itaú", messageId: "<newsletter@example.test>" })]) });
+    expect(summary).toEqual({ messagesSeen: 1, inserted: 0, skipped: 1 });
+    expect(fs.existsSync(path.join(process.env.ITAU_IMAP_STATE_DIR!, `imap-quarantine-${key}.json`))).toBe(false);
+  });
+
+  it("keeps an unauthenticated notice retained on retry while enforce is on and imports it once observe is restored", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforce";
+    const key = mailboxCursorKey(readImapConfigFromEnv()!);
+    const notice = aviso({ uid: 1, messageId: "<retry-none@example.test>" });
+    await runItauIngest({ fetcher: async () => batch([notice]) });
+    await runItauIngest({ fetcher: async () => batch([]), retryFetcher: async () => [notice] });
+    expect(readQuarantine(key)).toEqual([{ uidValidity: "42", uid: 1, reason: "unauthenticated" }]);
+    expect(listTransactions()).toHaveLength(0);
+    delete process.env.ITAU_IMAP_SENDER_AUTH_MODE;
+    const result = await runItauIngest({ fetcher: async () => batch([]), retryFetcher: async () => [notice] });
+    expect(result.inserted).toBe(1);
+    expect(readQuarantine(key)).toEqual([]);
+  });
+
+  it("fails closed on an unknown mode before fetching any mail", async () => {
+    process.env.ITAU_IMAP_SENDER_AUTH_MODE = "enforced";
+    let fetched = false;
+    await expect(runItauIngest({ fetcher: async () => { fetched = true; return batch([aviso()]); } })).rejects.toThrow("ITAU_IMAP_SENDER_AUTH_MODE");
+    expect(fetched).toBe(false);
+    expect(listTransactions()).toHaveLength(0);
   });
 });

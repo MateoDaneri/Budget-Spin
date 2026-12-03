@@ -1,9 +1,17 @@
 import { deactivateCategoryAction, saveCategoryAction } from "@/src/actions/forms";
+import { formErrorMessage } from "@/src/actions/error-codes";
 import { listCategories } from "@/src/db/repository";
 
 export const dynamic = "force-dynamic";
 
-export default function CategoriesPage() {
+type Props = {
+  searchParams?: { error?: string } | Promise<{ error?: string }>;
+};
+
+export default async function CategoriesPage({ searchParams }: Props) {
+  const params = searchParams ? await searchParams : {};
+  // Fixed message per code (MEJ-007); the raw query value is never rendered.
+  const errorMessage = formErrorMessage(params.error);
   const categories = listCategories(undefined, false);
 
   return (
@@ -15,6 +23,8 @@ export default function CategoriesPage() {
           <p className="muted">Organize income and spending.</p>
         </div>
       </section>
+
+      {errorMessage ? <div className="alert" role="alert">{errorMessage}</div> : null}
 
       <details className="create-panel">
         <summary className="button">Add category</summary>

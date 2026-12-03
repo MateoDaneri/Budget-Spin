@@ -191,7 +191,7 @@
         </div>
         <h2>Autenticar el remitente de los avisos del banco</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/ingest/itau-parser.ts</code> (<code class="inline">isItauAviso</code>), <code class="inline">src/ingest/itau-transfer.ts</code> (<code class="inline">isItauTransfer</code>), <code class="inline">src/ingest/imap.ts</code></p>
-        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El texto de abajo queda como historia del hallazgo.</p>
+        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (<code class="inline">ITAU_IMAP_SENDER_AUTH_MODE=enforce</code>) está implementado en la rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear; por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -238,7 +238,17 @@
           <li>No bloquea, no manda a cuarentena y no cambia totales: el gasto observado es el mismo con o sin veredicto.</li>
           <li><code class="inline">/transactions</code> muestra <em>Sender check failed</em> (<code class="inline">fail</code>) o <em>Sender unverified</em> (<code class="inline">none</code>) por fila, y un contador <em>N pending unverified</em> en la cabecera. Nada para <code class="inline">pass</code> ni para filas antiguas.</li>
           <li>Tests: <code class="inline">tests/sender-auth.test.ts</code> (parser, alineación, selección del encabezado) y <code class="inline">tests/ingest-itau.test.ts</code> (veredicto guardado, encabezado inferior falsificado, gasto observado sin cambios).</li>
-          <li>Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si los que fallan van a cuarentena con un motivo nuevo (p. ej. <code class="inline">unauthenticated</code>).</li>
+          <li>Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si se activa el modo de bloqueo (abajo).</li>
+        </ul>
+      </div>
+
+      <div class="callout partial">
+        <h4>Implementado (modo de bloqueo opcional, rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear)</h4>
+        <ul style="margin-bottom:0;">
+          <li><code class="inline">ITAU_IMAP_SENDER_AUTH_MODE</code> (<code class="inline">readSenderAuthMode</code> en <code class="inline">src/ingest/sender-auth.ts</code>): sin definir o vacía = <code class="inline">observe</code> (lo de arriba, sin cambios); <code class="inline">enforce</code> = bloqueo. Se ignoran espacios y mayúsculas. Cualquier otro valor (p. ej. <code class="inline">enforced</code>) hace fallar la pasada antes de descargar correo: un error de tipeo no puede dejar el control más débil de lo pedido sin que se note.</li>
+          <li>Con <code class="inline">enforce</code>, todo candidato (compra, transferencia, pago de servicios y pago de tarjeta) cuyo veredicto no sea <code class="inline">pass</code> va a la cuarentena con el motivo nuevo <code class="inline">unauthenticated</code> antes de parsearlo o insertarlo: no entra en el gasto observado ni en los pagos de tarjeta. El correo que no es un aviso del banco se sigue ignorando sin cuarentena.</li>
+          <li>Lo retenido se reintenta en cada pasada como el resto de la cuarentena: sigue retenido mientras el modo sea <code class="inline">enforce</code> y se importa si se vuelve a <code class="inline">observe</code>.</li>
+          <li>Tests: <code class="inline">tests/sender-auth.test.ts</code> (lectura del modo, valor inválido) y <code class="inline">tests/ingest-itau.test.ts</code> (<code class="inline">observe</code> igual que antes, <code class="inline">fail</code>/<code class="inline">none</code> a cuarentena con <code class="inline">unauthenticated</code>, <code class="inline">pass</code> importado, los cuatro tipos de aviso, reintento, gasto observado).</li>
         </ul>
       </div>
     </article>
@@ -502,6 +512,17 @@
           <li>Formularios: <code class="inline">missing-field</code>, <code class="inline">invalid-number</code>, <code class="inline">invalid-option</code>, <code class="inline">unknown-currency</code>, <code class="inline">invalid-amount</code>, <code class="inline">invalid-fx-rate</code>, <code class="inline">invalid-recurrence</code>, <code class="inline">general-family-locked</code>. Login: <code class="inline">invalid-credentials</code> (el mismo para usuario inexistente y contraseña incorrecta), <code class="inline">missing-field</code>, <code class="inline">password-mismatch</code>, <code class="inline">weak-password</code>, <code class="inline">setup-failed</code>.</li>
           <li>Gastos, ingresos, planes y login traducen el código con <code class="inline">formErrorMessage</code> / <code class="inline">loginErrorMessage</code>; un valor desconocido muestra un genérico y el parámetro nunca se renderiza. Categorías recibe el código pero no lo muestra (igual que antes).</li>
           <li>Tests: <code class="inline">tests/error-codes.test.ts</code> (mapa, texto armado nunca reflejado, acciones que redirigen con código).</li>
+        </ul>
+      </div>
+
+      <div class="callout resolved">
+        <h4>Completado (rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear)</h4>
+        <ul style="margin-bottom:0;">
+          <li>Categorías y Setup ahora muestran el mensaje fijo de <code class="inline">formErrorMessage</code> (mismo patrón que gastos y facturas); el parámetro nunca se renderiza.</li>
+          <li><code class="inline">saveCurrencySettingsAction</code> (Setup) pasa por <code class="inline">try/catch</code> y redirige con código: <code class="inline">invalid-currency-code</code> (código distinto de tres letras A–Z), <code class="inline">invalid-minor-unit</code> (no es un entero de 0 a 6), <code class="inline">invalid-currency-details</code> (nombre de más de 64 caracteres o símbolo de más de 8), <code class="inline">missing-field</code>; cualquier otro error, <code class="inline">unexpected</code>. Antes una excepción ahí no tenía manejo.</li>
+          <li>Las acciones de ítems de plan leen <code class="inline">planId</code> dentro del <code class="inline">try</code>: un <code class="inline">planId</code> inválido redirige con <code class="inline">invalid-number</code> en vez de lanzar sin manejo.</li>
+          <li>Todas las acciones de <code class="inline">src/actions/forms.ts</code> verifican la sesión (<code class="inline">getCurrentSession()</code>, si no hay, <code class="inline">/login</code>) como ya hacían las demás acciones: defensa en profundidad por si el proxy se saltea o cambia su <code class="inline">matcher</code>.</li>
+          <li>Tests: <code class="inline">tests/error-codes.test.ts</code> (las 15 acciones sin sesión no escriben nada, Setup, <code class="inline">planId</code> inválido).</li>
         </ul>
       </div>
     </article>
