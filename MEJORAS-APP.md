@@ -6,7 +6,9 @@
 > cuándo.
 
 ## MEJ-001 — Migrar a migraciones versionadas con Drizzle Kit
-Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src/db/repository.ts` (`migrate()`), `src/db/schema.ts`
+Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src/db/migrator.ts`, `src/db/migrations/*`, `src/db/repository.ts` (`migrate()`), `src/db/migrate.ts`, `src/db/schema.ts`
+
+**Estado:** resuelta en rama `neon/feat-versioned-migrations` (2026-12-03), pendiente de validación en CI (`lint`, `typecheck`, `test`, `build`) y ensayo sobre copia de producción antes de mergear/desplegar. El texto de abajo queda como historia del hallazgo.
 
 - **Qué:** reemplazar el `migrate()` hecho a mano (SQL crudo idempotente: `CREATE TABLE IF NOT EXISTS` + helpers `ensureColumn`) por migraciones versionadas generadas con **Drizzle Kit**, con `schema.ts` como única fuente de verdad.
 - **Por qué (prod-readiness):**
@@ -18,6 +20,12 @@ Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src
 - **Cómo (verificar al implementar):** definir el esquema completo en `schema.ts`; configurar Drizzle Kit y generar migraciones; sustituir el cuerpo de `migrate()` por la aplicación de las generadas; decidir cuándo corren (arranque vs paso dedicado previo, relevante con múltiples réplicas); preservar datos existentes probando sobre una copia real de la DB.
 - **Alcance y riesgo:** toca la capa de datos → testing cuidadoso + preservación de datos. SQLite: `ALTER TABLE` limitado (dropear/renombrar columnas implica reconstruir la tabla), así que incluso con Drizzle Kit algunos cambios hacen maniobras. Hacerlo con la app estable, no en medio del hardening.
 - **Cuándo:** al final del proyecto, junto con los TODOs de cierre (p. ej. migración a Renovate). No es parte de la Fase 2.
+- **Resolución (en rama `neon/feat-versioned-migrations`, pendiente CI/servidor):**
+  - **Diseño sin `drizzle-kit` ni `.sql` sueltos:** la imagen de producción bundlea `src/db/migrate.ts` en un único `migrate.mjs` con `esbuild` y no incluye `src/` ni archivos `.sql` en disco (menor superficie y sin scripts sueltos manipulables). En lugar de sumar dependencias externas, se implementó un ejecutor versionado en TypeScript (`src/db/migrator.ts`) con módulos ordenados y append-only en `src/db/migrations/` (`0001_baseline_tables`, `0002_legacy_column_convergence`, `0003_payment_method_backfill`).
+  - **Integridad y atomicidad:** `schema_migrations` registra `(name, applied_at, checksum)` con SHA-256 (`node:crypto`) del contenido canónico de cada migración; si una migración aplicada difiere de su checksum guardado, el arranque falla cerrado (`MigrationChecksumError`). Las migraciones transaccionales corren en `BEGIN IMMEDIATE … COMMIT` con rollback limpio ante error; los pasos no transaccionales (`resumable`) preservan el backfill por lotes de `payment_method_backfill` exigido por `BITACORA-OBSTACULOS` OBS-012.
+  - **Compatibilidad hacia atrás y rollback de imagen:** bases existentes con `schema_migrations(name, applied_at)` y la marca `payment_method_backfill` agregan `checksum TEXT` en sitio sin alterar esa fila ni re-ejecutar el backfill; filas futuras desconocidas por una imagen anterior se conservan para permitir rollbacks.
+  - **Evidencia operativa:** `src/db/migrator.ts` exporta `listAppliedMigrations()` y `getSchemaVersion()`, y `src/db/migrate.ts` imprime la versión de esquema y el ledger aplicado en el log de arranque.
+  - **Paridad verificada con `src/db/schema.ts`:** `src/db/schema.ts` describe las 29 tablas completas (columnas, tipos, defaults, claves primarias, claves foráneas, índices únicos y expresiones `CHECK`). `tests/migrations.test.ts` verifica en ambas direcciones `getTableConfig` (`drizzle-orm/sqlite-core`) contra `sqlite_master` y `PRAGMA`, además de idempotencia, upgrade de DB heredada, backfill, drift de checksum, rollback transaccional y cambio de `DATABASE_PATH`.
 
 > MEJ-002 a MEJ-007 surgen de la rama `claude/feature-conciliacion` (importación
 > de avisos Itaú, Splitwise y gasto observado). Ese trabajo se integró en `main`

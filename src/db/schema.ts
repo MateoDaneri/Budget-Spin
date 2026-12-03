@@ -1,8 +1,17 @@
-import { integer, primaryKey, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { check, integer, primaryKey, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
 
-// Declarative mirror of the raw SQL in `migrate()` (src/db/repository.ts), which is
-// the runtime source of truth. Nothing imports this file at runtime; keep it in step
-// with that SQL by hand until MEJ-001 (Drizzle Kit migrations) replaces it.
+// Declarative description of the schema the versioned migrations in
+// src/db/migrations/ produce: every table, column, default, foreign key, CHECK,
+// unique constraint and index. The runtime does not import this file; the
+// migrations are the source of truth and tests/migrations.test.ts compares the
+// two in both directions (getTableConfig vs sqlite_master + PRAGMA), so a
+// migration without the matching change here (or the reverse) fails CI.
+//
+// CHECK expressions are written exactly as in the migration SQL: the parity test
+// looks for `CHECK (<expression>)` in the stored table definition.
+
+const rule = (name: string, expression: string) => check(name, sql.raw(expression));
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
@@ -14,123 +23,111 @@ export const users = sqliteTable("users", {
   createdAt: text("created_at").notNull()
 });
 
-export const currencies = sqliteTable("currencies", {
-  code: text("code").primaryKey(),
-  name: text("name").notNull(),
-  symbol: text("symbol").notNull(),
-  minorUnit: integer("minor_unit").notNull(),
-  isBase: integer("is_base", { mode: "boolean" }).notNull().default(false)
-});
+export const currencies = sqliteTable(
+  "currencies",
+  {
+    code: text("code").primaryKey(),
+    name: text("name").notNull(),
+    symbol: text("symbol").notNull(),
+    minorUnit: integer("minor_unit").notNull(),
+    isBase: integer("is_base", { mode: "boolean" }).notNull().default(false)
+  },
+  () => [rule("currencies_is_base_check", "is_base IN (0, 1)")]
+);
 
-export const categories = sqliteTable("categories", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  type: text("type", { enum: ["income", "expense"] }).notNull(),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  sortOrder: integer("sort_order").notNull().default(0),
-  createdAt: text("created_at").notNull()
-});
-
-export const expenseGroups = sqliteTable("expense_groups", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull()
-});
-
-export const incomeItems = sqliteTable("income_items", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  categoryId: integer("category_id").notNull().references(() => categories.id),
-  description: text("description").notNull(),
-  currencyCode: text("currency_code").notNull().references(() => currencies.code),
-  amountMinor: integer("amount_minor").notNull(),
-  fxRateToBase: real("fx_rate_to_base"),
-  frequency: text("frequency", {
-    enum: ["weekly", "biweekly", "monthly", "quarterly", "yearly", "custom"]
-  }).notNull().default("monthly"),
-  customInterval: integer("custom_interval"),
-  customUnit: text("custom_unit", { enum: ["weeks", "months", "years"] }),
-  customAnchor: text("custom_anchor", { enum: ["day_of_month", "day_of_week"] }),
-  customDayOfMonth: integer("custom_day_of_month"),
-  customDayOfWeek: integer("custom_day_of_week"),
-  startDate: text("start_date").notNull().default("1970-01-01"),
-  endDate: text("end_date"),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull()
-});
-
-export const recurringExpenses = sqliteTable("recurring_expenses", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  categoryId: integer("category_id").notNull().references(() => categories.id),
-  groupId: integer("group_id").references(() => expenseGroups.id),
-  description: text("description").notNull(),
-  currencyCode: text("currency_code").notNull().references(() => currencies.code),
-  amountMinor: integer("amount_minor").notNull(),
-  fxRateToBase: real("fx_rate_to_base"),
-  frequency: text("frequency", {
-    enum: ["weekly", "biweekly", "monthly", "quarterly", "yearly", "custom"]
-  }).notNull(),
-  customInterval: integer("custom_interval"),
-  customUnit: text("custom_unit", { enum: ["weeks", "months", "years"] }),
-  customAnchor: text("custom_anchor", { enum: ["day_of_month", "day_of_week"] }),
-  customDayOfMonth: integer("custom_day_of_month"),
-  customDayOfWeek: integer("custom_day_of_week"),
-  isOptional: integer("is_optional", { mode: "boolean" }).notNull().default(false),
-  startDate: text("start_date").notNull(),
-  endDate: text("end_date"),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull()
-});
-
-export const transactions = sqliteTable(
-  "transactions",
+export const categories = sqliteTable(
+  "categories",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    txnDate: text("txn_date").notNull(),
+    name: text("name").notNull(),
+    type: text("type", { enum: ["income", "expense"] }).notNull(),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: text("created_at").notNull()
+  },
+  () => [rule("categories_type_check", "type IN ('income', 'expense')"), rule("categories_is_active_check", "is_active IN (0, 1)")]
+);
+
+export const expenseGroups = sqliteTable(
+  "expense_groups",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull()
+  },
+  () => [rule("expense_groups_is_active_check", "is_active IN (0, 1)")]
+);
+
+const FREQUENCIES = ["weekly", "biweekly", "monthly", "quarterly", "yearly", "custom"] as const;
+
+/** CHECKs shared by income_items and recurring_expenses (same recurrence columns). */
+const recurrenceRules = (table: string) => [
+  rule(`${table}_amount_minor_check`, "amount_minor >= 0"),
+  rule(`${table}_frequency_check`, "frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom')"),
+  rule(`${table}_custom_interval_check`, "custom_interval IS NULL OR custom_interval > 0"),
+  rule(`${table}_custom_unit_check`, "custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years')"),
+  rule(`${table}_custom_anchor_check`, "custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week')"),
+  rule(`${table}_custom_day_of_month_check`, "custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31"),
+  rule(`${table}_custom_day_of_week_check`, "custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6"),
+  rule(`${table}_is_active_check`, "is_active IN (0, 1)")
+];
+
+export const incomeItems = sqliteTable(
+  "income_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    categoryId: integer("category_id").notNull().references(() => categories.id),
     description: text("description").notNull(),
     currencyCode: text("currency_code").notNull().references(() => currencies.code),
     amountMinor: integer("amount_minor").notNull(),
-    categoryId: integer("category_id").references(() => categories.id),
-    kind: text("kind", { enum: ["purchase", "transfer_out", "transfer_in"] }).notNull().default("purchase"),
-    cardNetwork: text("card_network"),
-    cardLast4: text("card_last4"),
-    source: text("source").notNull().default("itau_email"),
-    messageId: text("message_id"),
-    rawExcerpt: text("raw_excerpt"),
-    status: text("status", { enum: ["confirmed", "pending"] }).notNull().default("confirmed"),
+    fxRateToBase: real("fx_rate_to_base"),
+    frequency: text("frequency", { enum: FREQUENCIES }).notNull().default("monthly"),
+    customInterval: integer("custom_interval"),
+    customUnit: text("custom_unit", { enum: ["weeks", "months", "years"] }),
+    customAnchor: text("custom_anchor", { enum: ["day_of_month", "day_of_week"] }),
+    customDayOfMonth: integer("custom_day_of_month"),
+    customDayOfWeek: integer("custom_day_of_week"),
+    startDate: text("start_date").notNull().default("1970-01-01"),
+    endDate: text("end_date"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
     createdAt: text("created_at").notNull(),
-    // MEJ-002 observation mode: NULL for rows imported before the verdict was recorded.
-    senderAuth: text("sender_auth", { enum: ["pass", "fail", "none"] })
+    updatedAt: text("updated_at").notNull()
   },
-  (table) => ({
-    userMessage: uniqueIndex("transactions_user_message_idx").on(table.userId, table.messageId)
-  })
+  () => recurrenceRules("income_items")
 );
 
-export const transactionReviews = sqliteTable("transaction_reviews", {
-  transactionId: integer("transaction_id").primaryKey().references(() => transactions.id, { onDelete: "cascade" }),
-  decision: text("decision", { enum: ["confirmed", "discarded"] }).notNull(),
-  reviewedAt: text("reviewed_at").notNull()
-});
-
-export const ingestRuns = sqliteTable("ingest_runs", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  source: text("source").notNull(),
-  startedAt: text("started_at").notNull(),
-  finishedAt: text("finished_at"),
-  messagesSeen: integer("messages_seen").notNull().default(0),
-  inserted: integer("inserted").notNull().default(0),
-  skipped: integer("skipped").notNull().default(0),
-  status: text("status", { enum: ["ok", "error"] }).notNull(),
-  error: text("error")
-});
+export const recurringExpenses = sqliteTable(
+  "recurring_expenses",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    categoryId: integer("category_id").notNull().references(() => categories.id),
+    groupId: integer("group_id").references(() => expenseGroups.id),
+    description: text("description").notNull(),
+    currencyCode: text("currency_code").notNull().references(() => currencies.code),
+    amountMinor: integer("amount_minor").notNull(),
+    fxRateToBase: real("fx_rate_to_base"),
+    frequency: text("frequency", { enum: FREQUENCIES }).notNull(),
+    customInterval: integer("custom_interval"),
+    customUnit: text("custom_unit", { enum: ["weeks", "months", "years"] }),
+    customAnchor: text("custom_anchor", { enum: ["day_of_month", "day_of_week"] }),
+    customDayOfMonth: integer("custom_day_of_month"),
+    customDayOfWeek: integer("custom_day_of_week"),
+    isOptional: integer("is_optional", { mode: "boolean" }).notNull().default(false),
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    /** Ties the expense to the bank movements that pay it (recurring-match.ts); null when entered by hand. */
+    matchKey: text("match_key")
+  },
+  () => [...recurrenceRules("recurring_expenses"), rule("recurring_expenses_is_optional_check", "is_optional IN (0, 1)")]
+);
 
 export const monthlySnapshots = sqliteTable(
   "monthly_snapshots",
@@ -143,45 +140,129 @@ export const monthlySnapshots = sqliteTable(
     netBaseMinor: integer("net_base_minor").notNull(),
     createdAt: text("created_at").notNull()
   },
-  (table) => ({
-    // Inline UNIQUE(user_id, month) in the SQL, not a named index.
-    userMonth: unique().on(table.userId, table.month)
-  })
+  // Inline UNIQUE(user_id, month) in the SQL, not a named index.
+  (table) => [unique().on(table.userId, table.month)]
 );
 
-export const financialPlans = sqliteTable("financial_plans", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  targetDate: text("target_date").notNull(),
-  currencyCode: text("currency_code").notNull().references(() => currencies.code),
-  targetAmountMinor: integer("target_amount_minor").notNull(),
-  fxRateToBase: real("fx_rate_to_base"),
-  notes: text("notes"),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull()
-});
+export const financialPlans = sqliteTable(
+  "financial_plans",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    targetDate: text("target_date").notNull(),
+    currencyCode: text("currency_code").notNull().references(() => currencies.code),
+    targetAmountMinor: integer("target_amount_minor").notNull(),
+    fxRateToBase: real("fx_rate_to_base"),
+    notes: text("notes"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  () => [rule("financial_plans_target_amount_minor_check", "target_amount_minor >= 0"), rule("financial_plans_is_active_check", "is_active IN (0, 1)")]
+);
 
-export const planItems = sqliteTable("plan_items", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  planId: integer("plan_id").notNull().references(() => financialPlans.id, { onDelete: "cascade" }),
-  description: text("description").notNull(),
-  currencyCode: text("currency_code").notNull().references(() => currencies.code),
-  amountMinor: integer("amount_minor").notNull(),
-  fxRateToBase: real("fx_rate_to_base"),
-  isDone: integer("is_done", { mode: "boolean" }).notNull().default(false),
-  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull()
-});
+export const planItems = sqliteTable(
+  "plan_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    planId: integer("plan_id").notNull().references(() => financialPlans.id, { onDelete: "cascade" }),
+    description: text("description").notNull(),
+    currencyCode: text("currency_code").notNull().references(() => currencies.code),
+    amountMinor: integer("amount_minor").notNull(),
+    fxRateToBase: real("fx_rate_to_base"),
+    isDone: integer("is_done", { mode: "boolean" }).notNull().default(false),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  () => [
+    rule("plan_items_amount_minor_check", "amount_minor >= 0"),
+    rule("plan_items_is_done_check", "is_done IN (0, 1)"),
+    rule("plan_items_is_active_check", "is_active IN (0, 1)")
+  ]
+);
 
-export const ingestCursors = sqliteTable("ingest_cursors", {
-  mailboxKey: text("mailbox_key").primaryKey(),
-  uidValidity: text("uid_validity").notNull(),
-  lastUid: integer("last_uid").notNull()
-});
+export const transactions = sqliteTable(
+  "transactions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    txnDate: text("txn_date").notNull(),
+    description: text("description").notNull(),
+    currencyCode: text("currency_code").notNull().references(() => currencies.code),
+    amountMinor: integer("amount_minor").notNull(),
+    categoryId: integer("category_id").references(() => categories.id),
+    cardNetwork: text("card_network"),
+    cardLast4: text("card_last4"),
+    source: text("source").notNull().default("itau_email"),
+    messageId: text("message_id"),
+    rawExcerpt: text("raw_excerpt"),
+    status: text("status", { enum: ["confirmed", "pending"] }).notNull().default("confirmed"),
+    createdAt: text("created_at").notNull(),
+    kind: text("kind", { enum: ["purchase", "transfer_out", "transfer_in"] }).notNull().default("purchase"),
+    // MEJ-002 observation mode: NULL for rows imported before the verdict was recorded.
+    senderAuth: text("sender_auth", { enum: ["pass", "fail", "none"] }),
+    // NULL for transfers and for notices that did not state it (backfilled once by payment_method_backfill).
+    paymentMethod: text("payment_method", { enum: ["credit", "debit"] }),
+    isBillPayment: integer("is_bill_payment", { mode: "boolean" }).notNull().default(false),
+    isRefund: integer("is_refund", { mode: "boolean" }).notNull().default(false),
+    counterpartyBank: text("counterparty_bank"),
+    counterpartyLast4: text("counterparty_last4")
+  },
+  (table) => [
+    uniqueIndex("transactions_user_message_idx").on(table.userId, table.messageId),
+    rule("transactions_amount_minor_check", "amount_minor >= 0"),
+    rule("transactions_status_check", "status IN ('confirmed', 'pending')"),
+    rule("transactions_kind_check", "kind IN ('purchase', 'transfer_out', 'transfer_in')"),
+    rule("transactions_sender_auth_check", "sender_auth IS NULL OR sender_auth IN ('pass', 'fail', 'none')"),
+    rule("transactions_payment_method_check", "payment_method IS NULL OR payment_method IN ('credit', 'debit')"),
+    rule("transactions_is_bill_payment_check", "is_bill_payment IN (0, 1)"),
+    rule("transactions_is_refund_check", "is_refund IN (0, 1)"),
+    rule("transactions_counterparty_bank_check", "counterparty_bank IS NULL OR length(counterparty_bank) BETWEEN 1 AND 60"),
+    rule(
+      "transactions_counterparty_last4_check",
+      "counterparty_last4 IS NULL OR (length(counterparty_last4) BETWEEN 3 AND 4 AND counterparty_last4 NOT GLOB '*[^0-9]*')"
+    )
+  ]
+);
+
+export const transactionReviews = sqliteTable(
+  "transaction_reviews",
+  {
+    transactionId: integer("transaction_id").primaryKey().references(() => transactions.id, { onDelete: "cascade" }),
+    decision: text("decision", { enum: ["confirmed", "discarded"] }).notNull(),
+    reviewedAt: text("reviewed_at").notNull()
+  },
+  () => [rule("transaction_reviews_decision_check", "decision IN ('confirmed', 'discarded')")]
+);
+
+export const ingestCursors = sqliteTable(
+  "ingest_cursors",
+  {
+    mailboxKey: text("mailbox_key").primaryKey(),
+    uidValidity: text("uid_validity").notNull(),
+    lastUid: integer("last_uid").notNull()
+  },
+  () => [rule("ingest_cursors_last_uid_check", "last_uid >= 0")]
+);
+
+export const ingestRuns = sqliteTable(
+  "ingest_runs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    source: text("source").notNull(),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+    messagesSeen: integer("messages_seen").notNull().default(0),
+    inserted: integer("inserted").notNull().default(0),
+    skipped: integer("skipped").notNull().default(0),
+    status: text("status", { enum: ["ok", "error"] }).notNull(),
+    error: text("error")
+  },
+  () => [rule("ingest_runs_status_check", "status IN ('ok', 'error')")]
+);
 
 export const importPairExclusions = sqliteTable(
   "import_pair_exclusions",
@@ -190,9 +271,7 @@ export const importPairExclusions = sqliteTable(
     accountId: integer("account_id").notNull(),
     expenseId: integer("expense_id").notNull()
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] })
-  })
+  (table) => [primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] })]
 );
 
 export const importPairConfirmations = sqliteTable(
@@ -202,20 +281,24 @@ export const importPairConfirmations = sqliteTable(
     accountId: integer("account_id").notNull(),
     expenseId: integer("expense_id").notNull()
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] }),
-    oneTransaction: uniqueIndex("import_pair_confirmations_transaction_idx").on(table.transactionId),
-    oneExpense: uniqueIndex("import_pair_confirmations_expense_idx").on(table.accountId, table.expenseId)
-  })
+  (table) => [
+    primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] }),
+    uniqueIndex("import_pair_confirmations_transaction_idx").on(table.transactionId),
+    uniqueIndex("import_pair_confirmations_expense_idx").on(table.accountId, table.expenseId)
+  ]
 );
 
-export const splitwiseSyncAccount = sqliteTable("splitwise_sync_account", {
-  singleton: integer("singleton").primaryKey(),
-  accountId: integer("account_id").notNull(),
-  syncedAt: text("synced_at").notNull(),
-  updatedWatermark: text("updated_watermark"),
-  fullSyncedAt: text("full_synced_at")
-});
+export const splitwiseSyncAccount = sqliteTable(
+  "splitwise_sync_account",
+  {
+    singleton: integer("singleton").primaryKey(),
+    accountId: integer("account_id").notNull(),
+    syncedAt: text("synced_at").notNull(),
+    updatedWatermark: text("updated_watermark"),
+    fullSyncedAt: text("full_synced_at")
+  },
+  () => [rule("splitwise_sync_account_singleton_check", "singleton = 1")]
+);
 
 export const splitwiseImports = sqliteTable(
   "splitwise_imports",
@@ -232,9 +315,11 @@ export const splitwiseImports = sqliteTable(
     deleted: integer("deleted", { mode: "boolean" }).notNull(),
     categoryId: integer("category_id").references(() => categories.id)
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.accountId, table.expenseId] })
-  })
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.expenseId] }),
+    rule("splitwise_imports_payment_check", "payment IN (0, 1)"),
+    rule("splitwise_imports_deleted_check", "deleted IN (0, 1)")
+  ]
 );
 
 export const importCategoryRules = sqliteTable("import_category_rules", {
@@ -252,9 +337,7 @@ export const splitwiseBalanceObservations = sqliteTable(
     currency: text("currency").notNull(),
     amount: text("amount").notNull()
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.accountId, table.observedAt, table.friendId, table.currency] })
-  })
+  (table) => [primaryKey({ columns: [table.accountId, table.observedAt, table.friendId, table.currency] })]
 );
 
 export const splitwiseActivityEvents = sqliteTable(
@@ -268,9 +351,7 @@ export const splitwiseActivityEvents = sqliteTable(
     expenseId: integer("expense_id").notNull(),
     actorId: integer("actor_id")
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.accountId, table.eventId] })
-  })
+  (table) => [primaryKey({ columns: [table.accountId, table.eventId] })]
 );
 
 export const splitwiseActivitySync = sqliteTable("splitwise_activity_sync", {
@@ -288,17 +369,104 @@ export const openingBalances = sqliteTable(
     asOfDate: text("as_of_date").notNull(),
     updatedAt: text("updated_at").notNull()
   },
-  (table) => ({
-    pk: primaryKey({ columns: [table.userId, table.currencyCode] })
-  })
+  (table) => [primaryKey({ columns: [table.userId, table.currencyCode] })]
 );
 
-export const balanceAdjustments = sqliteTable("balance_adjustments", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  currencyCode: text("currency_code").notNull().references(() => currencies.code),
-  amountMinor: integer("amount_minor").notNull(),
-  adjustmentDate: text("adjustment_date").notNull(),
-  note: text("note").notNull(),
-  createdAt: text("created_at").notNull()
+export const bills = sqliteTable(
+  "bills",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    amountMinor: integer("amount_minor"),
+    currencyCode: text("currency_code").references(() => currencies.code),
+    dueDay: integer("due_day"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  () => [
+    rule("bills_name_check", "length(name) BETWEEN 1 AND 120"),
+    rule("bills_amount_minor_check", "amount_minor IS NULL OR amount_minor > 0"),
+    rule("bills_due_day_check", "due_day IS NULL OR due_day BETWEEN 1 AND 31"),
+    rule("bills_is_active_check", "is_active IN (0, 1)"),
+    // Amount and currency come together or not at all.
+    rule("bills_amount_currency_check", "(amount_minor IS NULL) = (currency_code IS NULL)")
+  ]
+);
+
+export const billPayments = sqliteTable(
+  "bill_payments",
+  {
+    billId: integer("bill_id").notNull().references(() => bills.id, { onDelete: "cascade" }),
+    month: text("month").notNull(),
+    paidAt: text("paid_at").notNull()
+  },
+  (table) => [primaryKey({ columns: [table.billId, table.month] })]
+);
+
+export const contacts = sqliteTable(
+  "contacts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    last4: text("last4").notNull(),
+    name: text("name").notNull(),
+    isOwn: integer("is_own", { mode: "boolean" }).notNull().default(false),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    unique().on(table.userId, table.last4),
+    rule("contacts_last4_check", "length(last4) BETWEEN 3 AND 4 AND last4 NOT GLOB '*[^0-9]*'"),
+    rule("contacts_name_check", "length(name) BETWEEN 1 AND 80"),
+    rule("contacts_is_own_check", "is_own IN (0, 1)")
+  ]
+);
+
+export const cardStatements = sqliteTable(
+  "card_statements",
+  {
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    messageId: text("message_id").notNull(),
+    issuedOn: text("issued_on").notNull(),
+    dueDate: text("due_date").notNull(),
+    totalUyuMinor: integer("total_uyu_minor"),
+    totalUsdMinor: integer("total_usd_minor")
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.messageId] }),
+    rule("card_statements_total_check", "total_uyu_minor IS NOT NULL OR total_usd_minor IS NOT NULL")
+  ]
+);
+
+export const cardPayments = sqliteTable(
+  "card_payments",
+  {
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    messageId: text("message_id").notNull(),
+    paidAt: text("paid_at").notNull()
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.messageId] })]
+);
+
+export const balanceAdjustments = sqliteTable(
+  "balance_adjustments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    currencyCode: text("currency_code").notNull().references(() => currencies.code),
+    amountMinor: integer("amount_minor").notNull(),
+    adjustmentDate: text("adjustment_date").notNull(),
+    note: text("note").notNull(),
+    createdAt: text("created_at").notNull()
+  },
+  () => [rule("balance_adjustments_amount_minor_check", "amount_minor <> 0")]
+);
+
+/** Migration ledger, owned by src/db/migrator.ts. `checksum` is NULL for rows written before it existed. */
+export const schemaMigrations = sqliteTable("schema_migrations", {
+  name: text("name").primaryKey(),
+  appliedAt: text("applied_at").notNull(),
+  checksum: text("checksum")
 });
