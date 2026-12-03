@@ -333,6 +333,7 @@ as purchases. Categories do not cause imports to be counted in budget totals.
 | `ITAU_IMAP_CREDENTIALS_PATH` | app (IMAP) | Private JSON `{"user","password"}` used when the user/password variables are unset (default `/app/data/imap-credentials.json`) |
 | `ITAU_IMAP_STATE_DIR` | app (IMAP) | Quarantine directory (default `/app/data/ingest-state`) |
 | `ITAU_IMAP_AUTHSERV_ID` | app (IMAP) | Optional. authserv-id of the mailbox provider's own `Authentication-Results` header; see [Sender authentication](#sender-authentication-observation-mode-mej-002). Unset = topmost header only (weaker) |
+| `ITAU_IMAP_SENDER_AUTH_MODE` | app (IMAP) | Optional. `observe` (default when unset or blank) or `enforce` (quarantine notices whose verdict is not `pass`); any other value makes the pass fail. See [Sender authentication](#sender-authentication-observation-mode-mej-002) |
 | `SPLITWISE_API_KEY` | app (Splitwise) | Read by the code but **not listed** in `.env.production.example`. Preferred: the private file `/app/data/splitwise-api-key` |
 
 ### Two activation paths — pick one
@@ -405,6 +406,7 @@ imports is removed.
 | `invalid_amount` | amount could not be converted |
 | `oversized` | message over 1 MiB |
 | `incomplete` | download incomplete or malformed headers |
+| `unauthenticated` | sender verdict is not `pass` while `ITAU_IMAP_SENDER_AUTH_MODE=enforce` (imports on retry once the mode is back to `observe`) |
 
 While anything is retained, the pass is recorded with `status = 'error'` and
 `Unrecognized notices retained for review.`, **but the route still answers
@@ -416,8 +418,9 @@ command to remove an entry by hand.
 ### Sender authentication (observation mode, MEJ-002)
 Since PR 65 (deployed on 2026-11-11), each imported notice
 records a verdict in `transactions.sender_auth` from the `Authentication-Results`
-header written by the mailbox provider. **Nothing is blocked and totals do not
-change**; the verdict is only shown.
+header written by the mailbox provider. In the default observation mode **nothing
+is blocked and totals do not change**; the verdict is only shown (opt-in
+enforcement: see below).
 
 ```
 Message headers, top to bottom (conceptual)
@@ -469,6 +472,30 @@ docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app
 ```
 If real bank notices come out `fail` or `none`, record what the topmost header
 showed (results only, no addresses) in MEJ-002 before deciding on enforcement.
+
+#### Enforcement mode (opt-in, `ITAU_IMAP_SENDER_AUTH_MODE`)
+Code on branch `neon/fix-app-security-hardening` (not merged yet). The default
+stays observation; enforcement only starts when the variable says so.
+
+| `ITAU_IMAP_SENDER_AUTH_MODE` | Effect |
+|---|---|
+| unset, blank or `observe` | as above: verdict recorded and shown, nothing blocked |
+| `enforce` | every bank notice (purchase, transfer, bill payment, card payment) whose verdict is not `pass` is quarantined with reason `unauthenticated` **before** it is parsed or inserted; `pass` notices import as usual |
+| anything else (e.g. `enforced`) | the pass fails before fetching any mail, records a failed `ingest_runs` row, and the route answers 500 `Ingest failed.` (fail closed, never a silent fallback to `observe`) |
+
+Spaces and case are ignored. Only turn it on after the counts above show real
+bank notices as `pass` (otherwise every notice is retained):
+```sh
+# .env.production
+ITAU_IMAP_SENDER_AUTH_MODE=enforce
+
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --force-recreate app
+```
+Retained `unauthenticated` notices are retried every pass like the rest of the
+quarantine: they stay retained while the mode is `enforce`, and import on the
+next pass after switching back to `observe` (remove the line or set
+`observe`, then recreate the app). Mail that is not a bank notice is still
+ignored, never quarantined.
 
 ### Enable / disable the schedulers
 ```sh

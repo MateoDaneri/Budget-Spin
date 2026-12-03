@@ -1,9 +1,17 @@
 import { saveCurrencySettingsAction } from "@/src/actions/forms";
+import { formErrorMessage } from "@/src/actions/error-codes";
 import { getBaseCurrency, listCurrencies } from "@/src/db/repository";
 
 export const dynamic = "force-dynamic";
 
-export default function SetupPage() {
+type Props = {
+  searchParams?: { error?: string } | Promise<{ error?: string }>;
+};
+
+export default async function SetupPage({ searchParams }: Props) {
+  const params = searchParams ? await searchParams : {};
+  // Fixed message per code (MEJ-007); the raw query value is never rendered.
+  const errorMessage = formErrorMessage(params.error);
   const currencies = listCurrencies();
   const baseCurrency = getBaseCurrency();
 
@@ -16,6 +24,8 @@ export default function SetupPage() {
           <p className="muted">Manage currencies and preferences.</p>
         </div>
       </section>
+
+      {errorMessage ? <div className="alert" role="alert">{errorMessage}</div> : null}
 
       <form action={saveCurrencySettingsAction} className="panel form-grid">
         <div className="panel-header span-full">
@@ -36,19 +46,19 @@ export default function SetupPage() {
         </div>
         <div className="field">
           <label htmlFor="newCode">New code</label>
-          <input id="newCode" name="newCode" maxLength={3} placeholder="GBP" />
+          <input id="newCode" name="newCode" maxLength={3} pattern="[A-Za-z]{3}" placeholder="GBP" />
         </div>
         <div className="field">
           <label htmlFor="newName">New name</label>
-          <input id="newName" name="newName" placeholder="Pound Sterling" />
+          <input id="newName" name="newName" maxLength={64} placeholder="Pound Sterling" />
         </div>
         <div className="field">
           <label htmlFor="newSymbol">New symbol</label>
-          <input id="newSymbol" name="newSymbol" placeholder="£" />
+          <input id="newSymbol" name="newSymbol" maxLength={8} placeholder="£" />
         </div>
         <div className="field">
           <label htmlFor="newMinorUnit">Minor unit</label>
-          <input id="newMinorUnit" name="newMinorUnit" type="number" min="0" max="4" defaultValue="2" />
+          <input id="newMinorUnit" name="newMinorUnit" type="number" min="0" max="6" step="1" defaultValue="2" />
         </div>
         <button className="button" type="submit">
           Save setup

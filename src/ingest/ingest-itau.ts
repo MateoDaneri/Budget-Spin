@@ -6,7 +6,7 @@ import { isItauTransfer, parseItauTransfer } from "./itau-transfer";
 import { isItauBillPayment, isItauCardPayment, parseItauBillPayment } from "./itau-payments";
 import { ImapQuarantine } from "./imap-quarantine";
 import { runStatementIngest } from './ingest-statement';
-import { readTrustedAuthservId, senderAuthVerdict } from "./sender-auth";
+import { readSenderAuthMode, readTrustedAuthservId, senderAuthVerdict, type SenderAuthMode } from "./sender-auth";
 
 export type IngestSummary = { messagesSeen: number; inserted: number; skipped: number };
 
@@ -36,8 +36,12 @@ export async function runItauIngest(options?: {
   let inserted = 0;
   let skipped = 0;
   try {
+    // Read before any mail is fetched: an invalid value stops the run (fail
+    // closed) instead of importing in a weaker mode than the operator asked for,
+    // and the failure is recorded in ingest_runs like any other failed pass.
+    const senderAuthMode = readSenderAuthMode();
     const minorUnits = new Map(listCurrencies().map((currency) => [currency.code, currency.minorUnit]));
-    const trustedAuthservId = readTrustedAuthservId();
+    const senderAuth: SenderAuthOptions = { mode: senderAuthMode, trustedAuthservId: readTrustedAuthservId() };
     const quarantine = await ImapQuarantine.open(cursorKey);
     const previous = getIngestCursor(cursorKey);
     if (previous) {
@@ -49,7 +53,7 @@ export async function runItauIngest(options?: {
           if (message.uid === undefined || !retry.includes(message.uid)) throw new Error("Unexpected retained IMAP notice.");
           try {
             messagesSeen++;
-            if (processMessage(message, minorUnits, trustedAuthservId)) inserted++; else skipped++;
+            if (processMessage(message, minorUnits, senderAuth)) inserted++; else skipped++;
             completed.push(message.uid);
           } catch (error) { if (!(error instanceof UnrecognizedNoticeError)) throw error; skipped++; }
         }
@@ -70,7 +74,7 @@ export async function runItauIngest(options?: {
       for (const message of batch.messages) {
         messagesSeen += 1;
         try {
-          const result = processMessage(message, minorUnits, trustedAuthservId);
+          const result = processMessage(message, minorUnits, senderAuth);
           if (result) inserted += 1;
           else skipped += 1;
         } catch (error) {
@@ -97,15 +101,27 @@ export async function runItauIngest(options?: {
   }
 }
 
-function processMessage(message: ItauEmailInput, minorUnits: Map<string, number>, trustedAuthservId: string | null): boolean {
+type SenderAuthOptions = { mode: SenderAuthMode; trustedAuthservId: string | null };
+
+function processMessage(message: ItauEmailInput, minorUnits: Map<string, number>, senderAuthOptions: SenderAuthOptions): boolean {
   const candidateLabel = message.uid === undefined ? "Candidate notification" : `Candidate notification UID ${message.uid}`;
-  if (isItauCardPayment(message)) {
+  const cardPayment = isItauCardPayment(message);
+  // Same classification as before enforcement existed; card payments are checked first.
+  const transfer = !cardPayment && isItauTransfer(message);
+  const billPayment = !cardPayment && isItauBillPayment(message);
+  if (!cardPayment && !transfer && !billPayment && !isItauAviso(message)) return false;
+  const senderAuth = senderAuthVerdict(message.authenticationResults, message.from, senderAuthOptions.trustedAuthservId);
+  // Enforcement mode (MEJ-002, opt-in): a candidate that does not pass sender
+  // authentication is retained before parsing or inserting, so a spoofed notice
+  // never reaches observed spending or card payments. Observation mode only
+  // records the verdict below.
+  if (senderAuthOptions.mode === "enforce" && senderAuth !== "pass") {
+    throw new UnrecognizedNoticeError(`${candidateLabel} failed sender authentication.`, "unauthenticated");
+  }
+  if (cardPayment) {
     if (!message.messageId || !Number.isFinite(message.date.getTime())) throw new UnrecognizedNoticeError(`${candidateLabel} has no Message-ID or date.`);
     return insertCardPayment(message.messageId, message.date.toISOString()).inserted;
   }
-  const transfer = isItauTransfer(message);
-  const billPayment = isItauBillPayment(message);
-  if (!transfer && !billPayment && !isItauAviso(message)) return false;
   const aviso = transfer ? parseItauTransfer(message) : billPayment ? parseItauBillPayment(message) : parseItauAviso(message);
   if (!aviso || !aviso.messageId) throw new UnrecognizedNoticeError(`${candidateLabel} could not be parsed or has no Message-ID.`);
   const minorUnit = minorUnits.get(aviso.currencyCode);
@@ -124,8 +140,8 @@ function processMessage(message: ItauEmailInput, minorUnits: Map<string, number>
     amountMinor, cardNetwork: aviso.cardNetwork, cardLast4: aviso.cardLast4, paymentMethod: aviso.paymentMethod, isRefund: aviso.isRefund ?? false, isBillPayment: billPayment, counterpartyBank: aviso.counterpartyBank ?? null, counterpartyLast4: aviso.counterpartyLast4 ?? null,
     source: SOURCE, messageId: aviso.messageId, rawExcerpt: aviso.rawExcerpt,
     kind: transfer ? "transfer_out" : "purchase", status: "pending",
-    // Observation mode (MEJ-002): the verdict is recorded and shown, never used
-    // to block, quarantine or change totals.
-    senderAuth: senderAuthVerdict(message.authenticationResults, message.from, trustedAuthservId)
+    // Recorded and shown in both modes; in observe mode it never blocks,
+    // quarantines or changes totals.
+    senderAuth
   }).inserted;
 }

@@ -28,7 +28,7 @@ export type ItauEmailInput = {
 /** Fixed, non-sensitive reasons a single notice is retained for review; never message content. */
 export const QUARANTINE_REASONS = [
   "unrecognized", "non_positive_amount", "unconfigured_currency", "unsupported_precision",
-  "invalid_amount", "oversized", "incomplete"
+  "invalid_amount", "oversized", "incomplete", "unauthenticated"
 ] as const;
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
 
