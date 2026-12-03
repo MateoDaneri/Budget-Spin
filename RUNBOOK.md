@@ -754,3 +754,52 @@ all tested real samples, so no arithmetic reconciliation is claimed. Identical
 summaries are grouped in the view; the database uses Message-ID for idempotence.
 PDFs, attachment names, body text and individual statement lines are not saved.
 Nothing imported from the statement creates expenses, payments or balances.
+
+## Payment profiles
+
+Use `/bills` to recognize recipients, review matching movements and assign a payment to a specific bill month. Recognition alone does not settle a bill or change accounting totals (`1. Recognize` → `2. Review` → `3. Allocate`).
+
+### Migration and rehearsal
+Migration `0004_payment_profiles` adds `payment_profiles` and `bill_payment_links`. Before migrating production, take a consistent SQLite backup (`VACUUM INTO`, never a raw file copy with an active WAL) and rehearse on a private copy outside the public repository:
+
+```bash
+# On the server, inside the source/toolchain environment.
+# DATABASE_PATH must point to the rehearsal copy first.
+export DATABASE_PATH=<private-database-path>
+npm run db:migrate
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+This feature adds no service, worker or scheduled job, and does not automatically import a private draft or reactivate archived bills.
+
+### Import reviewed profiles once
+A private operator-reviewed JSON draft contains a `profiles` array where each entry has `service`, `billId`, `currency`, and either `last4` + `banks` or exact `descriptions` (plus `uncertainPurpose: true` for provisional entries). Bill IDs must belong to the local account. Rehearse on a private copy first:
+
+```bash
+DATABASE_PATH=<private-database-path> node --import tsx \
+  scripts/import-payment-profiles.ts <private-reviewed-draft.json>
+```
+
+The command runs in the source/toolchain environment (not the stripped production image) inside one transaction, checking bill ownership, currency, rule shape and own-account destinations. Invalid entries roll back the entire batch. A `schema_migrations` marker (`payment_profiles_reviewed_import_v1`) makes retries no-ops without overwriting later edits. The draft is not read by the app at runtime.
+
+Import collision rule: a pre-existing bill/profile name is reused only when its status and normalized rules agree with the reviewed draft; differing rules or statuses fail the complete transaction without marking success.
+
+### Operate from `/bills`
+| Task | Expected result |
+|---|---|
+| Add or edit a profile | Choose a bill, status and up to eight alternative rules. Transfers require an explicit bank alias, currency and destination digits. Merchant rules use exact text and an empty bank. |
+| Confirm a match | Expand matching payments, choose the bill month and link. An existing manual paid timestamp is preserved. Bank review status and accounting totals do not change. |
+| Deactivate or restore | The profile stops recognizing payments while inactive. Historical links remain. Reactivation is available in the inactive list. |
+| Correct an allocation | Unlink first. The paid checkbox remains until explicitly unchecked; unchecking removes the payment link too. |
+| Review an archived bill | Its profile remains editable and visible. Creating or importing a profile does not reactivate the bill. |
+
+### Diagnose, verify and roll back
+- Provisional, own-account, discarded, refunded, incoming and zero-amount movements cannot settle a bill.
+- A payment matching active profiles for multiple bills is ambiguous; the app refuses allocation, including overlaps with provisional profiles.
+- A transaction can support at most one bill/month and a bill/month has at most one link (split payments and automatic installments are outside this version).
+- A previously linked transaction discarded later shows a review warning. Profile edits preserve historical allocations.
+- Acceptance check: edit a synthetic profile, confirm a match, link to a month, verify reuse is rejected, unlink and uncheck, confirm totals are unchanged, and confirm unauthenticated mutations redirect to `/login` without writes.
+- Rollback: the added tables do not replace existing columns; preserve them when rolling back to a compatible image rather than dropping tables or clearing migration markers.

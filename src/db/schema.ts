@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, integer, primaryKey, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { check, foreignKey, index, integer, primaryKey, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // Declarative description of the schema the versioned migrations in
 // src/db/migrations/ produce: every table, column, default, foreign key, CHECK,
@@ -462,6 +462,46 @@ export const balanceAdjustments = sqliteTable(
     createdAt: text("created_at").notNull()
   },
   () => [rule("balance_adjustments_amount_minor_check", "amount_minor <> 0")]
+);
+
+export const paymentProfiles = sqliteTable(
+  "payment_profiles",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    billId: integer("bill_id").notNull().references(() => bills.id),
+    name: text("name").notNull(),
+    status: text("status", { enum: ["confirmed", "provisional"] }).notNull(),
+    rulesJson: text("rules_json").notNull(),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    index("payment_profiles_owner").on(table.userId, table.billId),
+    rule("payment_profiles_name_check", "length(name) BETWEEN 1 AND 120"),
+    rule("payment_profiles_status_check", "status IN ('confirmed', 'provisional')"),
+    rule("payment_profiles_rules_json_check", "json_valid(rules_json)"),
+    rule("payment_profiles_is_active_check", "is_active IN (0, 1)")
+  ]
+);
+
+export const billPaymentLinks = sqliteTable(
+  "bill_payment_links",
+  {
+    billId: integer("bill_id").notNull(),
+    month: text("month").notNull(),
+    transactionId: integer("transaction_id").notNull().unique().references(() => transactions.id),
+    profileId: integer("profile_id").notNull().references(() => paymentProfiles.id),
+    linkedAt: text("linked_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.billId, table.month] }),
+    foreignKey({
+      columns: [table.billId, table.month],
+      foreignColumns: [billPayments.billId, billPayments.month]
+    }).onDelete("cascade")
+  ]
 );
 
 /** Migration ledger, owned by src/db/migrator.ts. `checksum` is NULL for rows written before it existed. */

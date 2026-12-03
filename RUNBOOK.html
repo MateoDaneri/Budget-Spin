@@ -1128,7 +1128,46 @@ entrypoint, TLS, labels, and Docker network.</li>
       <p>The email is limited to 8 MiB and its single PDF attachment to 4 MiB. The PDF worker accepts at most 12 pages and 40,000 text items, has a 128 MiB V8 old-generation limit, 1.5 GiB virtual address limit, CPU limit and 10-second time limit, receives no provider credentials or other parent variables, and has no filesystem write access. A Linux seccomp filter blocks network socket and io_uring creation; Node's permission model limits file reads to the worker and PDF.js package. PDF.js is pinned to 6.5.438, newer than the fixes in Mozilla advisories <a href="https://github.com/mozilla/pdf.js/security/advisories/GHSA-wgrm-67xf-hhpq">GHSA-wgrm-67xf-hhpq</a> and <a href="https://github.com/mozilla/pdf.js/security/advisories/GHSA-hq66-cqwq-w95j">GHSA-hq66-cqwq-w95j</a>. The process is defense in depth, not a claim of a perfect sandbox.</p>
       <p>Only the message ID, issue date, current due date and printed totals in UYU and USD are retained. The issue month is a statement reference, not an inferred closing range. The current due date is checked against its repeated occurrence and the following due date. These are printed figures, not an independently reconstructed ledger: a naive previous-balance-plus-lines check did not reconcile all tested real samples, so no arithmetic reconciliation is claimed. Identical summaries are grouped in the view; the database uses Message-ID for idempotence. PDFs, attachment names, body text and individual statement lines are not saved. Nothing imported from the statement creates expenses, payments or balances.</p>
     </section>
-  </main>
+  <section id="payment-profiles"><h2 id="payment-profiles-heading">Payment profiles</h2>
+    <p>Use <code>/bills</code> to recognize recipients, review matching movements and assign a payment to a specific bill month. Recognition alone does not settle a bill or change accounting totals (<strong>1. Recognize</strong> → <strong>2. Review</strong> → <strong>3. Allocate</strong>).</p>
+    <h3>Migration and rehearsal</h3>
+    <p>Migration <code>0004_payment_profiles</code> adds <code>payment_profiles</code> and <code>bill_payment_links</code>. Before migrating production, take a consistent SQLite backup (<code>VACUUM INTO</code>, never a raw file copy with an active WAL) and rehearse on a private copy outside the public repository:</p>
+    <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash"># On the server, inside the source/toolchain environment.
+# DATABASE_PATH must point to the rehearsal copy first.
+export DATABASE_PATH=&lt;private-database-path&gt;
+npm run db:migrate
+npm run typecheck
+npm run lint
+npm test
+npm run build</code></pre></div>
+    <p>This feature adds no service, worker or scheduled job, and does not automatically import a private draft or reactivate archived bills.</p>
+    <h3>Import reviewed profiles once</h3>
+    <p>A private operator-reviewed JSON draft contains a <code>profiles</code> array where each entry has <code>service</code>, <code>billId</code>, <code>currency</code>, and either <code>last4</code> plus <code>banks</code> or exact <code>descriptions</code> (plus <code>uncertainPurpose: true</code> for provisional entries). Bill IDs must belong to the local account. Rehearse on a private copy first:</p>
+    <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">DATABASE_PATH=&lt;private-database-path&gt; node --import tsx \
+  scripts/import-payment-profiles.ts &lt;private-reviewed-draft.json&gt;</code></pre></div>
+    <p>The command runs in the source/toolchain environment (not the stripped production image) inside one transaction, checking bill ownership, currency, rule shape and own-account destinations. Invalid entries roll back the entire batch. A <code>schema_migrations</code> marker (<code>payment_profiles_reviewed_import_v1</code>) makes retries no-ops without overwriting later edits. The draft is not read by the app at runtime. Import collision rule: a pre-existing bill/profile name is reused only when its status and normalized rules agree with the reviewed draft; differing rules or statuses fail the complete transaction without marking success.</p>
+    <h3>Operate from <code>/bills</code></h3>
+    <table>
+      <thead><tr><th>Task</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>Add or edit a profile</td><td>Choose a bill, status and up to eight alternative rules. Transfers require an explicit bank alias, currency and destination digits. Merchant rules use exact text and an empty bank.</td></tr>
+        <tr><td>Confirm a match</td><td>Expand matching payments, choose the bill month and link. An existing manual paid timestamp is preserved. Bank review status and accounting totals do not change.</td></tr>
+        <tr><td>Deactivate or restore</td><td>The profile stops recognizing payments while inactive. Historical links remain. Reactivation is available in the inactive list.</td></tr>
+        <tr><td>Correct an allocation</td><td>Unlink first. The paid checkbox remains until explicitly unchecked; unchecking removes the payment link too.</td></tr>
+        <tr><td>Review an archived bill</td><td>Its profile remains editable and visible. Creating or importing a profile does not reactivate the bill.</td></tr>
+      </tbody>
+    </table>
+    <h3>Diagnose, verify and roll back</h3>
+    <ul>
+      <li>Provisional, own-account, discarded, refunded, incoming and zero-amount movements cannot settle a bill.</li>
+      <li>A payment matching active profiles for multiple bills is ambiguous; the app refuses allocation, including overlaps with provisional profiles.</li>
+      <li>A transaction can support at most one bill/month and a bill/month has at most one link (split payments and automatic installments are outside this version).</li>
+      <li>A previously linked transaction discarded later shows a review warning. Profile edits preserve historical allocations.</li>
+      <li><strong>Acceptance check:</strong> edit a synthetic profile, confirm a match, link to a month, verify reuse is rejected, unlink and uncheck, confirm totals are unchanged, and confirm unauthenticated mutations redirect to <code>/login</code> without writes.</li>
+      <li><strong>Rollback:</strong> the added tables do not replace existing columns; preserve them when rolling back to a compatible image rather than dropping tables or clearing migration markers.</li>
+    </ul>
+  </section>
+</main>
   <footer>BudgetSpin operational documentation. Keep this HTML updated with infrastructure and repeatable procedures.</footer>
   <script>
     const main = document.querySelector("main");
