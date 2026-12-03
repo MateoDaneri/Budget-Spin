@@ -49,7 +49,8 @@ afterEach(() => {
 });
 
 function expectedSqliteDefault(hasDefault: boolean, value: unknown): string | null {
-  if (!hasDefault) return null;
+  // Drizzle marks integer().primaryKey({ autoIncrement: true }) as hasDefault=true with default=undefined.
+  if (!hasDefault || value === undefined) return null;
   if (typeof value === "boolean") return value ? "1" : "0";
   if (typeof value === "number") return String(value);
   if (typeof value === "string") return `'${value}'`;
