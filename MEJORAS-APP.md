@@ -8,7 +8,7 @@
 ## MEJ-001 — Migrar a migraciones versionadas con Drizzle Kit
 Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src/db/migrator.ts`, `src/db/migrations/*`, `src/db/repository.ts` (`migrate()`), `src/db/migrate.ts`, `src/db/schema.ts`
 
-**Estado:** resuelta en rama `neon/feat-versioned-migrations` (2026-12-03), pendiente de validación en CI (`lint`, `typecheck`, `test`, `build`) y ensayo sobre copia de producción antes de mergear/desplegar. El texto de abajo queda como historia del hallazgo.
+**Estado:** resuelta e integrada en `main` local (2026-12-03), pendiente de push, validación en CI (`lint`, `typecheck`, `test`, `build`) y ensayo sobre copia de producción antes de desplegar. El texto de abajo queda como historia del hallazgo.
 
 - **Qué:** reemplazar el `migrate()` hecho a mano (SQL crudo idempotente: `CREATE TABLE IF NOT EXISTS` + helpers `ensureColumn`) por migraciones versionadas generadas con **Drizzle Kit**, con `schema.ts` como única fuente de verdad.
 - **Por qué (prod-readiness):**
@@ -20,7 +20,7 @@ Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src
 - **Cómo (verificar al implementar):** definir el esquema completo en `schema.ts`; configurar Drizzle Kit y generar migraciones; sustituir el cuerpo de `migrate()` por la aplicación de las generadas; decidir cuándo corren (arranque vs paso dedicado previo, relevante con múltiples réplicas); preservar datos existentes probando sobre una copia real de la DB.
 - **Alcance y riesgo:** toca la capa de datos → testing cuidadoso + preservación de datos. SQLite: `ALTER TABLE` limitado (dropear/renombrar columnas implica reconstruir la tabla), así que incluso con Drizzle Kit algunos cambios hacen maniobras. Hacerlo con la app estable, no en medio del hardening.
 - **Cuándo:** al final del proyecto, junto con los TODOs de cierre (p. ej. migración a Renovate). No es parte de la Fase 2.
-- **Resolución (en rama `neon/feat-versioned-migrations`, pendiente CI/servidor):**
+- **Resolución (en `main` local, pendiente CI/servidor):**
   - **Diseño sin `drizzle-kit` ni `.sql` sueltos:** la imagen de producción bundlea `src/db/migrate.ts` en un único `migrate.mjs` con `esbuild` y no incluye `src/` ni archivos `.sql` en disco (menor superficie y sin scripts sueltos manipulables). En lugar de sumar dependencias externas, se implementó un ejecutor versionado en TypeScript (`src/db/migrator.ts`) con módulos ordenados y append-only en `src/db/migrations/` (`0001_baseline_tables`, `0002_legacy_column_convergence`, `0003_payment_method_backfill`).
   - **Integridad y atomicidad:** `schema_migrations` registra `(name, applied_at, checksum)` con SHA-256 (`node:crypto`) del descriptor canónico declarado de cada migración (`migration.source`, su SQL o pasos declarativos); si ese descriptor o el ledger guardado difieren, el arranque falla cerrado (`MigrationChecksumError`). El checksum cubre únicamente `migration.source` y no hashea código auxiliar de TypeScript fuera de él (la integridad del bundle completo recae en la imagen inmutable). Las migraciones transaccionales corren en `BEGIN IMMEDIATE … COMMIT` con rollback limpio ante error; los pasos no transaccionales (`resumable`) preservan el backfill por lotes de `payment_method_backfill` exigido por `BITACORA-OBSTACULOS` OBS-012. Procedimiento operativo y recuperación en `RUNBOOK`.
   - **Compatibilidad hacia atrás y rollback de imagen:** bases existentes con `schema_migrations(name, applied_at)` y la marca `payment_method_backfill` agregan `checksum TEXT` en sitio sin alterar esa fila ni re-ejecutar el backfill; filas futuras desconocidas por una imagen anterior se conservan para permitir rollbacks.
@@ -34,7 +34,7 @@ Capa de datos · migraciones · Prioridad media · Al final del proyecto · `src
 ## MEJ-002 — Autenticar el remitente de los avisos del banco
 Importación · autenticidad del origen · Prioridad media · Antes de activar la importación · `src/ingest/itau-parser.ts` (`isItauAviso`), `src/ingest/itau-transfer.ts` (`isItauTransfer`), `src/ingest/imap.ts`
 
-**Estado:** modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (`ITAU_IMAP_SENDER_AUTH_MODE=enforce`) está implementado en la rama `neon/fix-app-security-hardening`, sin mergear; por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.
+**Estado:** modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (`ITAU_IMAP_SENDER_AUTH_MODE=enforce`) está integrado en `main` local (pendiente de push, CI/servidor y despliegue); por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.
 
 - **Qué:** antes de importar un aviso, exigir que el correo esté autenticado por el proveedor que lo recibió: `dkim=pass` (y/o `dmarc=pass`) alineado con el dominio del banco, leído del encabezado `Authentication-Results` que agrega el propio buzón. Hoy un aviso se acepta solo porque la dirección de `From` termina en el dominio del banco y el asunto coincide con un patrón.
 - **Por qué:**
@@ -54,7 +54,7 @@ Importación · autenticidad del origen · Prioridad media · Antes de activar l
   - `/transactions` muestra *Sender check failed* (`fail`) o *Sender unverified* (`none`) por fila, y un contador *N pending unverified* en la cabecera. Nada para `pass` ni para filas antiguas.
   - Tests: `tests/sender-auth.test.ts` (parser, alineación, selección del encabezado) y `tests/ingest-itau.test.ts` (veredicto guardado, encabezado inferior falsificado, gasto observado sin cambios).
   - Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si se activa el modo de bloqueo (abajo).
-- **Implementado (modo de bloqueo opcional, rama `neon/fix-app-security-hardening`, sin mergear):**
+- **Implementado (modo de bloqueo opcional, integrado en `main` local, pendiente CI/despliegue):**
   - `ITAU_IMAP_SENDER_AUTH_MODE` (`readSenderAuthMode` en `src/ingest/sender-auth.ts`): sin definir o vacía = `observe` (lo de arriba, sin cambios); `enforce` = bloqueo. Se ignoran espacios y mayúsculas. Cualquier otro valor (p. ej. `enforced`) hace fallar la pasada antes de descargar correo y registra una fila con `status = 'error'` en `ingest_runs`: un error de tipeo no puede dejar el control más débil de lo pedido sin que se note.
   - Con `enforce`, todo candidato (compra, transferencia, pago de servicios y pago de tarjeta) cuyo veredicto no sea `pass` va a la cuarentena con el motivo nuevo `unauthenticated` antes de parsearlo o insertarlo: no entra en el gasto observado ni en los pagos de tarjeta. El correo que no es un aviso del banco se sigue ignorando sin cuarentena.
   - Lo retenido se reintenta en cada pasada como el resto de la cuarentena: sigue retenido mientras el modo sea `enforce` y se importa si se vuelve a `observe`.
@@ -89,7 +89,7 @@ Splitwise · sincronización · Prioridad media · Al final del proyecto · `src
 ## MEJ-005 — Un solo camino para activar los schedulers
 Operación · schedulers · Prioridad media · Al final del proyecto · `docker-compose.prod.yml` (perfiles `ingest` y `splitwise-ingest`), `scripts/activate-sync.py`, `src/ingest/trigger-token.ts`
 
-**Estado:** resuelta en la rama `neon/feat-unify-schedulers` el 2026-12-03; sin mergear ni desplegar. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.
+**Estado:** resuelta e integrada en `main` local el 2026-12-03; pendiente de push, CI/servidor y despliegue. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.
 
 - **Qué:** quedarse con un único mecanismo para disparar las sincronizaciones. Hoy hay dos, excluyentes entre sí:
   - Perfiles de Compose: sidecars `ingest` y `splitwise-ingest`, con el token en la variable `INGEST_TOKEN`.
@@ -146,7 +146,7 @@ Server actions · mensajes de error · Prioridad baja · Al final del proyecto �
   - Formularios: `missing-field`, `invalid-number`, `invalid-option`, `unknown-currency`, `invalid-amount`, `invalid-fx-rate`, `invalid-recurrence`, `general-family-locked`. Login: `invalid-credentials` (el mismo para usuario inexistente y contraseña incorrecta), `missing-field`, `password-mismatch`, `weak-password`, `setup-failed`.
   - Gastos, ingresos, planes y login traducen el código con `formErrorMessage` / `loginErrorMessage`; un valor desconocido muestra un genérico y el parámetro nunca se renderiza. Categorías recibe el código pero no lo muestra (igual que antes).
   - Tests: `tests/error-codes.test.ts` (mapa, texto armado nunca reflejado, acciones que redirigen con código).
-- **Completado (rama `neon/fix-app-security-hardening`, sin mergear):**
+- **Completado (integrado en `main` local, pendiente CI/despliegue):**
   - Categorías y Setup ahora muestran el mensaje fijo de `formErrorMessage` (mismo patrón que gastos y facturas); el parámetro nunca se renderiza.
   - `saveCurrencySettingsAction` (Setup) valida antes de escribir, pasa por `try/catch` y redirige con código: `invalid-currency-code` (código distinto de tres letras A–Z), `invalid-minor-unit` (no es un entero de 0 a 6), `invalid-currency-details` (nombre de más de 64 caracteres o símbolo de más de 8), `currency-exists` (intento de redefinir una moneda existente), `unknown-currency` (moneda base inexistente), `missing-field`; cualquier otro error, `unexpected`. En el repositorio, `saveCurrency` rechaza cambios de `minor_unit` en monedas existentes y `setBaseCurrency` verifica existencia de la moneda dentro de `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`.
   - Las acciones de ítems de plan leen `planId` dentro del `try`: un `planId` inválido redirige con `invalid-number` en vez de lanzar sin manejo.

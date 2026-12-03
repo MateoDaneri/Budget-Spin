@@ -17,7 +17,7 @@ code/git.
 | Aspect | Today |
 |---|---|
 | Development | Workstation holds code and orchestrates work; builds, deployment tests, and deploys run on the server (optional local Docker Compose dev setup in `docker-compose.yml`) |
-| Delivery | Git + SSH over Tailscale; the prod compose still has `build: .`, so the server builds the image. CI already publishes an image to GHCR (Phase 3), but nothing deploys it yet (CD is Phase 4) |
+| Delivery | CI builds, scans and publishes `ghcr.io/mateodaneri/budget-spin:sha-<hex>` to GHCR (Phase 3); `docker-compose.prod.yml` now pulls the published image and Phases 4–7 CD/rollback/backup/monitoring templates (`scripts/server-deploy.sh`, `.github/workflows/deploy.yml`, `docker-compose.monitoring.yml`) are merged in local `main` (pending push, CI/server verification, one-time server/GitHub CD setup and live rehearsal) |
 | Production | Traefik + non-root Next.js container (`docker-compose.prod.yml`) |
 | State | SQLite in a persistent Docker volume |
 
@@ -38,8 +38,12 @@ code/git.
   read-only so `node` cannot overwrite it, and `/app/data` is the writable
   persistent data directory (container rootfs is not set to `read_only: true`,
   so standard temp paths such as `/tmp` remain writable).
-- **Startup:** `node migrate.mjs && node server.js` (no npm at runtime). The prod
-  compose wraps it with a guard that aborts if `BUDGETSPIN_AUTH_SECRET` is unset.
+- **Startup:** `docker-compose.prod.yml` wraps `exec node server.js` with a
+  guard that aborts if `BUDGETSPIN_AUTH_SECRET` is unset (no npm at runtime);
+  `scripts/server-deploy.sh` runs `backup -> node migrate.mjs -> up -d`
+  explicitly (Phase 6), while `Dockerfile` keeps `node migrate.mjs && node server.js`
+  as its default CMD and request-path helpers in `repository.ts` still invoke
+  idempotent `migrate()` as an in-app safeguard.
 - **Routing:** Traefik labels on the app service; private hostname
   `budget-spin.ts.local` over Tailscale; no host port published.
 - **Data:** SQLite at `/app/data/budgetspin.sqlite` in volume
@@ -68,7 +72,7 @@ decoding in `src/auth/session-token.ts`, malformed values fail closed). Every
 protected server action, including all of `src/actions/forms.ts`, checks
 `getCurrentSession()` itself (auth actions intentionally do not require a prior
 session; defense in depth behind the proxy; branch
-`neon/fix-app-security-hardening`, not merged yet). Form and login errors travel as
+merged into local `main`, pending CI/server validation). Form and login errors travel as
 fixed codes in `?error=` and pages map them to fixed text
 (`src/actions/error-codes.ts`); the query value is never rendered.
 
@@ -216,7 +220,7 @@ is no suggestion queue. The owner changes it on `/transactions` or `/splitwise`.
   trust boundary below) cannot create rules, but it is filed by them.
 
 ### Activation
-One path (MEJ-005, on branch `neon/feat-unify-schedulers`, not yet deployed):
+One path (MEJ-005, merged into local `main`, pending CI/server validation and deploy):
 the Compose profiles `ingest` / `splitwise-ingest` in `docker-compose.prod.yml`
 (which pins top-level `name: budget-spin` so the app container stays
 `budget-spin-app-1` regardless of checkout directory name). Both sidecars run as
@@ -273,8 +277,8 @@ observation mode):
   counts in observed spending until discarded. Compensating control: review
   pending notices, starting with the labelled ones, before relying on the
   totals.
-- **Opt-in enforcement** (branch `neon/fix-app-security-hardening`, not merged
-  yet): `ITAU_IMAP_SENDER_AUTH_MODE=enforce` quarantines every bank notice
+- **Opt-in enforcement** (merged into local `main`, pending CI/server validation
+  and deploy): `ITAU_IMAP_SENDER_AUTH_MODE=enforce` quarantines every bank notice
   (purchase, transfer, bill payment, card payment) whose verdict is not `pass`,
   with reason `unauthenticated`, before it is parsed or inserted. Unset/blank =
   `observe`; any other value fails the pass before fetching mail and records a
@@ -380,7 +384,7 @@ the one thing that can't be rebuilt — back up before destructive operations.
 - Single instance behind Traefik; migrate-on-start is fine for one replica.
   Multi-instance would need migrations as a separate step (Phase 6).
 - If ever exposed beyond Tailscale: add HTTPS, stricter headers, 2FA (future).
-- **Versioned migrations (MEJ-001, branch `neon/feat-versioned-migrations`, pending CI/server validation):**
+- **Versioned migrations (MEJ-001, merged into local `main`, pending CI/server validation):**
   `migrate()` now delegates DDL and one-time backfills to `src/db/migrator.ts`
   and ordered TypeScript modules in `src/db/migrations/` (bundled directly into
   `migrate.mjs` with zero external `.sql` files). Transactional migrations use

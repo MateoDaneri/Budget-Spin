@@ -136,7 +136,7 @@
         </div>
         <h2>Migrar a migraciones versionadas con Drizzle Kit</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/db/migrator.ts</code>, <code class="inline">src/db/migrations/*</code>, <code class="inline">src/db/repository.ts</code> (<code class="inline">migrate()</code>), <code class="inline">src/db/migrate.ts</code>, <code class="inline">src/db/schema.ts</code></p>
-        <p class="status-note partial">Estado: resuelta en rama <code class="inline">neon/feat-versioned-migrations</code> (2026-12-03), pendiente de validación en CI (<code class="inline">lint</code>, <code class="inline">typecheck</code>, <code class="inline">test</code>, <code class="inline">build</code>) y ensayo sobre copia de producción antes de mergear/desplegar. El texto de abajo queda como historia del hallazgo.</p>
+        <p class="status-note partial">Estado: resuelta e integrada en <code class="inline">main</code> local (2026-12-03), pendiente de push, validación en CI (<code class="inline">lint</code>, <code class="inline">typecheck</code>, <code class="inline">test</code>, <code class="inline">build</code>) y ensayo sobre copia de producción antes de desplegar. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -177,7 +177,7 @@
       </section>
 
       <div class="callout resolved">
-        <h4>Resolución (en rama <code class="inline">neon/feat-versioned-migrations</code>, pendiente CI/servidor)</h4>
+        <h4>Resolución (en <code class="inline">main</code> local, pendiente CI/servidor)</h4>
         <ul style="margin-bottom:0;">
           <li><strong>Diseño sin <code class="inline">drizzle-kit</code> ni <code class="inline">.sql</code> sueltos:</strong> la imagen de producción bundlea <code class="inline">src/db/migrate.ts</code> en un único <code class="inline">migrate.mjs</code> con <code class="inline">esbuild</code> y no incluye <code class="inline">src/</code> ni archivos <code class="inline">.sql</code> en disco (menor superficie y sin scripts sueltos manipulables). En lugar de sumar dependencias externas, se implementó un ejecutor versionado en TypeScript (<code class="inline">src/db/migrator.ts</code>) con módulos ordenados y append-only en <code class="inline">src/db/migrations/</code> (<code class="inline">0001_baseline_tables</code>, <code class="inline">0002_legacy_column_convergence</code>, <code class="inline">0003_payment_method_backfill</code>).</li>
           <li><strong>Integridad y atomicidad:</strong> <code class="inline">schema_migrations</code> registra <code class="inline">(name, applied_at, checksum)</code> con SHA-256 (<code class="inline">node:crypto</code>) del descriptor canónico declarado de cada migración (<code class="inline">migration.source</code>, su SQL o pasos declarativos); si ese descriptor o el ledger guardado difieren, el arranque falla cerrado (<code class="inline">MigrationChecksumError</code>). El checksum cubre únicamente <code class="inline">migration.source</code> y no hashea código auxiliar de TypeScript fuera de él (la integridad del bundle completo recae en la imagen inmutable). Las migraciones transaccionales corren en <code class="inline">BEGIN IMMEDIATE … COMMIT</code> con rollback limpio ante error; los pasos <code class="inline">resumable</code> preservan el backfill por lotes de <code class="inline">payment_method_backfill</code> exigido por <a href="BITACORA-OBSTACULOS.html#obs-012">BITACORA OBS-012</a>. Procedimiento operativo y recuperación en <a href="RUNBOOK.html#database-migrations-and-recovery">RUNBOOK</a>.</li>
@@ -204,7 +204,7 @@
         </div>
         <h2>Autenticar el remitente de los avisos del banco</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">src/ingest/itau-parser.ts</code> (<code class="inline">isItauAviso</code>), <code class="inline">src/ingest/itau-transfer.ts</code> (<code class="inline">isItauTransfer</code>), <code class="inline">src/ingest/imap.ts</code></p>
-        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (<code class="inline">ITAU_IMAP_SENDER_AUTH_MODE=enforce</code>) está implementado en la rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear; por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.</p>
+        <p class="status-note partial">Estado: modo observación mergeado a main y desplegado el 2026-11-11 (PR 65; lint, typecheck, tests y build pasaron en el servidor el 2026-11-11); el bloqueo queda pendiente de una decisión después de revisar avisos reales. El modo de bloqueo opcional (<code class="inline">ITAU_IMAP_SENDER_AUTH_MODE=enforce</code>) está integrado en <code class="inline">main</code> local (pendiente de push, CI/servidor y despliegue); por defecto sigue en observación. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -256,7 +256,7 @@
       </div>
 
       <div class="callout partial">
-        <h4>Implementado (modo de bloqueo opcional, rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear)</h4>
+        <h4>Implementado (modo de bloqueo opcional, integrado en <code class="inline">main</code> local, pendiente CI/despliegue)</h4>
         <ul style="margin-bottom:0;">
           <li><code class="inline">ITAU_IMAP_SENDER_AUTH_MODE</code> (<code class="inline">readSenderAuthMode</code> en <code class="inline">src/ingest/sender-auth.ts</code>): sin definir o vacía = <code class="inline">observe</code> (lo de arriba, sin cambios); <code class="inline">enforce</code> = bloqueo. Se ignoran espacios y mayúsculas. Cualquier otro valor (p. ej. <code class="inline">enforced</code>) hace fallar la pasada antes de descargar correo y registra una fila con <code class="inline">status = 'error'</code> en <code class="inline">ingest_runs</code>: un error de tipeo no puede dejar el control más débil de lo pedido sin que se note.</li>
           <li>Con <code class="inline">enforce</code>, todo candidato (compra, transferencia, pago de servicios y pago de tarjeta) cuyo veredicto no sea <code class="inline">pass</code> va a la cuarentena con el motivo nuevo <code class="inline">unauthenticated</code> antes de parsearlo o insertarlo: no entra en el gasto observado ni en los pagos de tarjeta. El correo que no es un aviso del banco se sigue ignorando sin cuarentena.</li>
@@ -374,7 +374,7 @@
         </div>
         <h2>Un solo camino para activar los schedulers</h2>
         <p style="margin:0; color:var(--muted); font-size:14px;"><code class="inline">docker-compose.prod.yml</code> (perfiles <code class="inline">ingest</code> y <code class="inline">splitwise-ingest</code>), <code class="inline">scripts/activate-sync.py</code>, <code class="inline">src/ingest/trigger-token.ts</code></p>
-        <p class="status-note">Estado: resuelta en la rama <code class="inline">neon/feat-unify-schedulers</code> el 2026-12-03; sin mergear ni desplegar. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.</p>
+        <p class="status-note">Estado: resuelta e integrada en <code class="inline">main</code> local el 2026-12-03; pendiente de push, CI/servidor y despliegue. Tests operacionales en Python pasaron en local; lint, typecheck, Vitest y el arranque real de los perfiles quedan para el servidor. El texto de abajo queda como historia del hallazgo.</p>
       </div>
 
       <section class="block">
@@ -543,7 +543,7 @@
       </div>
 
       <div class="callout resolved">
-        <h4>Completado (rama <code class="inline">neon/fix-app-security-hardening</code>, sin mergear)</h4>
+        <h4>Completado (integrado en <code class="inline">main</code> local, pendiente CI/despliegue)</h4>
         <ul style="margin-bottom:0;">
           <li>Categorías y Setup ahora muestran el mensaje fijo de <code class="inline">formErrorMessage</code> (mismo patrón que gastos y facturas); el parámetro nunca se renderiza.</li>
           <li><code class="inline">saveCurrencySettingsAction</code> (Setup) valida antes de escribir, pasa por <code class="inline">try/catch</code> y redirige con código: <code class="inline">invalid-currency-code</code> (código distinto de tres letras A–Z), <code class="inline">invalid-minor-unit</code> (no es un entero de 0 a 6), <code class="inline">invalid-currency-details</code> (nombre de más de 64 caracteres o símbolo de más de 8), <code class="inline">currency-exists</code> (intento de redefinir una moneda existente), <code class="inline">unknown-currency</code> (moneda base inexistente), <code class="inline">missing-field</code>; cualquier otro error, <code class="inline">unexpected</code>. En el repositorio, <code class="inline">saveCurrency</code> rechaza cambios de <code class="inline">minor_unit</code> en monedas existentes y <code class="inline">setBaseCurrency</code> verifica existencia de la moneda dentro de <code class="inline">BEGIN IMMEDIATE</code> / <code class="inline">COMMIT</code> / <code class="inline">ROLLBACK</code>.</li>

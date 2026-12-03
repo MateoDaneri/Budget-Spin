@@ -611,7 +611,7 @@ If real bank notices come out `fail` or `none`, record what the topmost header
 showed (results only, no addresses) in MEJ-002 before deciding on enforcement.
 
 #### Enforcement mode (opt-in, `ITAU_IMAP_SENDER_AUTH_MODE`)
-Code on branch `neon/fix-app-security-hardening` (not merged yet). The default
+Merged into local `main` (pending CI/server validation and deploy). The default
 stays observation; enforcement only starts when the variable says so.
 
 | `ITAU_IMAP_SENDER_AUTH_MODE` | Effect |

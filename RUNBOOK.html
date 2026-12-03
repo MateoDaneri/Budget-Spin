@@ -1020,7 +1020,7 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --for
 <p>If real bank notices come out <code>fail</code> or <code>none</code>, record what the topmost header showed (results only, no addresses) in <a href="MEJORAS-APP.html#mej-002">MEJ-002</a> before deciding on enforcement.</p>
 
 <h4 id="sender-auth-enforce">Enforcement mode (opt-in, <code>ITAU_IMAP_SENDER_AUTH_MODE</code>)</h4>
-<p>Code on branch <code>neon/fix-app-security-hardening</code> (not merged yet). The default stays observation; enforcement only starts when the variable says so.</p>
+<p>Merged into local <code>main</code> (pending CI/server validation and deploy). The default stays observation; enforcement only starts when the variable says so.</p>
 <table>
 <tr><th><code>ITAU_IMAP_SENDER_AUTH_MODE</code></th><th>Effect</th></tr>
 <tr><td>unset, blank or <code>observe</code></td><td>as above: verdict recorded and shown, nothing blocked</td></tr>
