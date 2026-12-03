@@ -2,7 +2,7 @@ import { simpleParser } from "mailparser";
 import { describe, expect, it } from "vitest";
 import {
   authenticationResultsValues, MAX_AUTH_RESULTS_HEADERS, MAX_AUTH_RESULTS_LENGTH, normalizeDomain,
-  parseAuthenticationResults, readTrustedAuthservId, senderAuthVerdict
+  parseAuthenticationResults, readSenderAuthMode, readTrustedAuthservId, SENDER_AUTH_MODES, senderAuthVerdict
 } from "@/src/ingest/sender-auth";
 
 // Synthetic identifiers only (RFC 2606 / RFC 6761 reserved names).
@@ -168,6 +168,27 @@ describe("readTrustedAuthservId", () => {
     expect(readTrustedAuthservId(env({ ITAU_IMAP_AUTHSERV_ID: "  MX.Receiver.Example " }))).toBe(RECEIVER);
     expect(readTrustedAuthservId(env({ ITAU_IMAP_AUTHSERV_ID: "   " }))).toBeNull();
     expect(readTrustedAuthservId(env({}))).toBeNull();
+  });
+});
+
+describe("readSenderAuthMode", () => {
+  const env = (vars: Record<string, string>) => vars as unknown as NodeJS.ProcessEnv;
+  it("defaults to observe when unset or blank", () => {
+    expect(SENDER_AUTH_MODES).toEqual(["observe", "enforce"]);
+    expect(readSenderAuthMode(env({}))).toBe("observe");
+    expect(readSenderAuthMode(env({ ITAU_IMAP_SENDER_AUTH_MODE: "" }))).toBe("observe");
+    expect(readSenderAuthMode(env({ ITAU_IMAP_SENDER_AUTH_MODE: "   " }))).toBe("observe");
+  });
+
+  it("accepts observe and enforce, trimmed and case-insensitively", () => {
+    expect(readSenderAuthMode(env({ ITAU_IMAP_SENDER_AUTH_MODE: "observe" }))).toBe("observe");
+    expect(readSenderAuthMode(env({ ITAU_IMAP_SENDER_AUTH_MODE: " ENFORCE " }))).toBe("enforce");
+  });
+
+  it("throws on any other value instead of falling back to observe", () => {
+    for (const value of ["enforced", "true", "1", "off", "observe,enforce", "__proto__"]) {
+      expect(() => readSenderAuthMode(env({ ITAU_IMAP_SENDER_AUTH_MODE: value })), value).toThrow("ITAU_IMAP_SENDER_AUTH_MODE");
+    }
   });
 });
 

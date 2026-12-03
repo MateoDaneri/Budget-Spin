@@ -1,0 +1,577 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { is } from "drizzle-orm";
+import { SQLiteTable, getTableConfig } from "drizzle-orm/sqlite-core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { closeDb, getDb } from "@/src/db/client";
+import { MIGRATIONS, type Migration } from "@/src/db/migrations";
+import {
+  MigrationChecksumError,
+  getSchemaVersion,
+  listAppliedMigrations,
+  migrationChecksum,
+  runMigrations
+} from "@/src/db/migrator";
+import {
+  LOCAL_USER_ID,
+  listCategories,
+  listIncomeItems,
+  listRecurringExpenses,
+  migrate,
+  upsertCategory
+} from "@/src/db/repository";
+import * as schema from "@/src/db/schema";
+
+let dbPath: string;
+const extraDbPaths: string[] = [];
+
+function removeSqliteFiles(filePath: string) {
+  for (const suffix of ["", "-shm", "-wal"]) {
+    fs.rmSync(`${filePath}${suffix}`, { force: true });
+  }
+}
+
+beforeEach(() => {
+  dbPath = path.join(os.tmpdir(), `budgetspin-migrations-${crypto.randomUUID()}.sqlite`);
+  process.env.DATABASE_PATH = dbPath;
+  closeDb();
+});
+
+afterEach(() => {
+  closeDb();
+  removeSqliteFiles(dbPath);
+  while (extraDbPaths.length > 0) {
+    const extra = extraDbPaths.pop();
+    if (extra) removeSqliteFiles(extra);
+  }
+  delete process.env.DATABASE_PATH;
+});
+
+function expectedSqliteDefault(hasDefault: boolean, value: unknown): string | null {
+  // Drizzle marks integer().primaryKey({ autoIncrement: true }) as hasDefault=true with default=undefined.
+  if (!hasDefault || value === undefined) return null;
+  if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return `'${value}'`;
+  throw new Error(`Unsupported schema default value: ${String(value)}`);
+}
+
+function sqlRawExpression(value: { readonly queryChunks: readonly unknown[] }): string {
+  return value.queryChunks
+    .map((chunk) => {
+      if (typeof chunk === "object" && chunk !== null && "value" in chunk && Array.isArray(chunk.value)) {
+        return chunk.value.join("");
+      }
+      throw new Error("Expected sql.raw() string chunk in schema CHECK");
+    })
+    .join("");
+}
+
+function indexColumnName(column: unknown): string {
+  if (typeof column === "object" && column !== null && "name" in column && typeof column.name === "string") {
+    return column.name;
+  }
+  throw new Error("Expected named column in schema index");
+}
+
+describe("versioned SQLite migrations", () => {
+  it("applies every migration once with SHA-256 checksums and is idempotent on re-run", () => {
+    expect(listAppliedMigrations()).toEqual([]);
+    expect(getSchemaVersion()).toBe(0);
+
+    migrate();
+
+    expect(getSchemaVersion()).toBe(MIGRATIONS.length);
+    const firstLedger = listAppliedMigrations();
+    expect(firstLedger).toHaveLength(MIGRATIONS.length);
+
+    firstLedger.forEach((entry, index) => {
+      const migration = MIGRATIONS[index];
+      expect(entry.name).toBe(migration.name);
+      expect(entry.version).toBe(migration.version);
+      expect(entry.checksum).toBe(migrationChecksum(migration));
+      expect(entry.checksum).toMatch(/^[a-f0-9]{64}$/);
+      expect(Number.isNaN(Date.parse(entry.appliedAt))).toBe(false);
+    });
+
+    expect(runMigrations(getDb())).toEqual([]);
+    migrate();
+    expect(listAppliedMigrations()).toEqual(firstLedger);
+  });
+
+  it("upgrades a legacy pre-versioned database while preserving data and existing payment_method_backfill", () => {
+    const db = getDb();
+    const legacyTimestamp = "2026-11-14T12:00:00.000Z";
+
+    db.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE currencies (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        minor_unit INTEGER NOT NULL,
+        is_base INTEGER NOT NULL DEFAULT 0 CHECK (is_base IN (0, 1))
+      );
+
+      CREATE TABLE categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE expense_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE income_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        description TEXT NOT NULL,
+        currency_code TEXT NOT NULL REFERENCES currencies(code),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        fx_rate_to_base REAL,
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE recurring_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        description TEXT NOT NULL,
+        currency_code TEXT NOT NULL REFERENCES currencies(code),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        fx_rate_to_base REAL,
+        frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly')),
+        start_date TEXT NOT NULL,
+        end_date TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        txn_date TEXT NOT NULL,
+        description TEXT NOT NULL,
+        currency_code TEXT NOT NULL REFERENCES currencies(code),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        category_id INTEGER REFERENCES categories(id),
+        card_network TEXT,
+        card_last4 TEXT,
+        source TEXT NOT NULL DEFAULT 'itau_email',
+        message_id TEXT,
+        raw_excerpt TEXT,
+        status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'pending')),
+        created_at TEXT NOT NULL,
+        payment_method TEXT CHECK (payment_method IS NULL OR payment_method IN ('credit', 'debit'))
+      );
+
+      CREATE TABLE splitwise_sync_account (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        account_id INTEGER NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+
+      CREATE TABLE splitwise_imports (
+        account_id INTEGER NOT NULL,
+        expense_id INTEGER NOT NULL,
+        txn_date TEXT NOT NULL,
+        description TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        total TEXT NOT NULL,
+        paid TEXT,
+        owed TEXT,
+        payment INTEGER NOT NULL CHECK (payment IN (0, 1)),
+        deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+        PRIMARY KEY (account_id, expense_id)
+      );
+
+      CREATE TABLE schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      );
+    `);
+
+    db.prepare("INSERT INTO currencies (code, name, symbol, minor_unit, is_base) VALUES (?, ?, ?, ?, ?)").run(
+      "UYU",
+      "Uruguayan Peso",
+      "$U",
+      2,
+      1
+    );
+    db.prepare("INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)").run(
+      "local-user",
+      "legacy@budgetspin.local",
+      "Legacy User",
+      legacyTimestamp
+    );
+    db.prepare("INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)").run(
+      LOCAL_USER_ID,
+      "mdaneri@budgetspin.local",
+      "mdaneri",
+      legacyTimestamp
+    );
+    db.prepare("INSERT INTO categories (user_id, name, type, is_active, created_at) VALUES (?, ?, ?, 1, ?)").run(
+      "local-user",
+      "Legacy Salary",
+      "income",
+      legacyTimestamp
+    );
+    db.prepare("INSERT INTO categories (user_id, name, type, is_active, created_at) VALUES (?, ?, ?, 1, ?)").run(
+      "local-user",
+      "Legacy Housing",
+      "expense",
+      legacyTimestamp
+    );
+
+    const incomeCat = db.prepare("SELECT id FROM categories WHERE name = ?").get("Legacy Salary") as { id: number };
+    const expenseCat = db.prepare("SELECT id FROM categories WHERE name = ?").get("Legacy Housing") as { id: number };
+
+    db.prepare(
+      "INSERT INTO income_items (user_id, category_id, description, currency_code, amount_minor, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)"
+    ).run("local-user", incomeCat.id, "Legacy Paycheck", "UYU", 5000000, legacyTimestamp, legacyTimestamp);
+
+    db.prepare(
+      "INSERT INTO recurring_expenses (user_id, category_id, description, currency_code, amount_minor, frequency, start_date, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)"
+    ).run("local-user", expenseCat.id, "Legacy Rent", "UYU", 2500000, "monthly", "2026-01-01", legacyTimestamp, legacyTimestamp);
+
+    // Purchase with card_last4 but payment_method = 'debit': must NOT be overwritten because
+    // payment_method_backfill is already recorded in schema_migrations.
+    db.prepare(
+      "INSERT INTO transactions (user_id, txn_date, description, currency_code, amount_minor, card_last4, message_id, created_at, payment_method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(LOCAL_USER_ID, "2026-11-10", "CORNER SHOP", "UYU", 12000, "4321", "<legacy-1@example.test>", legacyTimestamp, "debit");
+
+    db.prepare("INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)").run("payment_method_backfill", legacyTimestamp);
+
+    migrate();
+
+    // Ledger upgraded in place; legacy marker preserved without checksum and not re-run.
+    expect(getSchemaVersion()).toBe(MIGRATIONS.length);
+    const ledger = listAppliedMigrations();
+    const legacyEntry = ledger.find((row) => row.name === "payment_method_backfill");
+    expect(legacyEntry).toEqual({
+      name: "payment_method_backfill",
+      appliedAt: legacyTimestamp,
+      checksum: null,
+      version: 3
+    });
+    expect(ledger.find((row) => row.name === "0001_baseline_tables")?.checksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(ledger.find((row) => row.name === "0002_legacy_column_convergence")?.checksum).toMatch(/^[a-f0-9]{64}$/);
+
+    // Legacy user data migrated to LOCAL_USER_ID and preserved.
+    expect(db.prepare("SELECT id FROM users WHERE id = ?").get("local-user")).toBeUndefined();
+    expect(listCategories("expense", false).some((c) => c.name === "Legacy Housing" && c.userId === LOCAL_USER_ID)).toBe(true);
+    expect(listIncomeItems().some((item) => item.description === "Legacy Paycheck" && item.amountMinor === 5000000)).toBe(true);
+    const rent = listRecurringExpenses().find((item) => item.description === "Legacy Rent");
+    expect(rent).toBeDefined();
+    expect(rent?.groupId).not.toBeNull();
+
+    // recurring_expenses was rebuilt with custom recurrence support and match_key.
+    const recurringSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_expenses'").get() as {
+      sql: string;
+    };
+    expect(recurringSql.sql).toContain("'custom'");
+    expect(recurringSql.sql).toContain("match_key");
+
+    // Pre-existing purchase payment_method was untouched because backfill was skipped.
+    const txn = db.prepare("SELECT payment_method FROM transactions WHERE message_id = ?").get("<legacy-1@example.test>") as {
+      payment_method: string | null;
+    };
+    expect(txn.payment_method).toBe("debit");
+
+    // Newer tables exist and SQLite integrity holds.
+    for (const tableName of ["bills", "bill_payments", "contacts", "card_statements", "card_payments", "balance_adjustments"]) {
+      expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName)).toBeDefined();
+    }
+    const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+    expect(integrity.integrity_check).toBe("ok");
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    // Re-running migrate() is a clean no-op.
+    expect(runMigrations(db)).toEqual([]);
+  });
+
+  it("backfills payment_method once in chunks on databases without the legacy marker", () => {
+    const db = getDb();
+    const ts = "2026-11-10T10:00:00.000Z";
+
+    db.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        username TEXT,
+        password_hash TEXT,
+        password_salt TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE currencies (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        minor_unit INTEGER NOT NULL,
+        is_base INTEGER NOT NULL DEFAULT 0 CHECK (is_base IN (0, 1))
+      );
+      CREATE TABLE transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        txn_date TEXT NOT NULL,
+        description TEXT NOT NULL,
+        currency_code TEXT NOT NULL REFERENCES currencies(code),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        category_id INTEGER,
+        card_network TEXT,
+        card_last4 TEXT,
+        source TEXT NOT NULL DEFAULT 'itau_email',
+        message_id TEXT,
+        raw_excerpt TEXT,
+        status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'pending')),
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'purchase' CHECK (kind IN ('purchase', 'transfer_out', 'transfer_in'))
+      );
+    `);
+
+    db.prepare("INSERT INTO currencies (code, name, symbol, minor_unit, is_base) VALUES (?, ?, ?, ?, ?)").run(
+      "UYU",
+      "Uruguayan Peso",
+      "$U",
+      2,
+      1
+    );
+    db.prepare("INSERT INTO users (id, email, display_name, username, created_at) VALUES (?, ?, ?, ?, ?)").run(
+      LOCAL_USER_ID,
+      "mdaneri@budgetspin.local",
+      "mdaneri",
+      "mdaneri",
+      ts
+    );
+    const insertTxn = db.prepare(
+      "INSERT INTO transactions (user_id, txn_date, description, currency_code, amount_minor, card_last4, message_id, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    insertTxn.run(LOCAL_USER_ID, "2026-11-01", "CARD SHOP", "UYU", 1000, "9999", "<m1@example.test>", ts, "purchase");
+    insertTxn.run(LOCAL_USER_ID, "2026-11-02", "DEBIT SHOP", "UYU", 2000, null, "<m2@example.test>", ts, "purchase");
+    insertTxn.run(LOCAL_USER_ID, "2026-11-03", "BANK TRANSFER", "UYU", 3000, null, "<m3@example.test>", ts, "transfer_out");
+
+    migrate();
+
+    const rows = (
+      db
+        .prepare("SELECT message_id, payment_method FROM transactions ORDER BY message_id")
+        .all() as Array<{ message_id: string; payment_method: string | null }>
+    ).map((row) => ({ message_id: row.message_id, payment_method: row.payment_method }));
+    expect(rows).toEqual([
+      { message_id: "<m1@example.test>", payment_method: "credit" },
+      { message_id: "<m2@example.test>", payment_method: "debit" },
+      { message_id: "<m3@example.test>", payment_method: null }
+    ]);
+
+    const marker = listAppliedMigrations().find((entry) => entry.name === "payment_method_backfill");
+    expect(marker?.checksum).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("fails closed with MigrationChecksumError when a recorded checksum drifts", () => {
+    migrate();
+    const db = getDb();
+    db.prepare("UPDATE schema_migrations SET checksum = ? WHERE name = ?").run("0".repeat(64), "0001_baseline_tables");
+
+    expect(() => runMigrations(db)).toThrow(MigrationChecksumError);
+    expect(() => migrate()).toThrow(MigrationChecksumError);
+  });
+
+  it("rolls back a failing transactional migration without recording it in the ledger", () => {
+    migrate();
+    const db = getDb();
+    const failing: Migration = {
+      version: MIGRATIONS.length + 1,
+      name: "0004_failing_migration",
+      mode: "transaction",
+      source: "CREATE TABLE ephemeral_should_rollback (id INTEGER PRIMARY KEY); INVALID SQL;",
+      up(database) {
+        database.exec("CREATE TABLE ephemeral_should_rollback (id INTEGER PRIMARY KEY);");
+        database.exec("THIS IS INVALID SQL;");
+      }
+    };
+
+    expect(() => runMigrations(db, [...MIGRATIONS, failing])).toThrow(/rolled back/i);
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ephemeral_should_rollback'").get()).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM schema_migrations WHERE name = ?").get(failing.name)).toBeUndefined();
+    expect(getSchemaVersion(db)).toBe(MIGRATIONS.length);
+  });
+
+  it("tolerates unknown future ledger rows so rolling back to an older image still starts", () => {
+    migrate();
+    const db = getDb();
+    db.prepare("INSERT INTO schema_migrations (name, applied_at, checksum) VALUES (?, ?, ?)").run(
+      "0099_future_feature",
+      "2027-01-01T00:00:00.000Z",
+      "f".repeat(64)
+    );
+
+    expect(runMigrations(db)).toEqual([]);
+    const future = listAppliedMigrations(db).find((row) => row.name === "0099_future_feature");
+    expect(future).toEqual({
+      name: "0099_future_feature",
+      appliedAt: "2027-01-01T00:00:00.000Z",
+      checksum: "f".repeat(64),
+      version: null
+    });
+    expect(getSchemaVersion(db)).toBe(MIGRATIONS.length);
+  });
+
+  it("supports switching DATABASE_PATH across distinct SQLite files", () => {
+    migrate();
+    upsertCategory({ name: "Only In First DB", type: "expense" });
+    expect(listCategories("expense", false).some((c) => c.name === "Only In First DB")).toBe(true);
+
+    const secondPath = path.join(os.tmpdir(), `budgetspin-migrations-b-${crypto.randomUUID()}.sqlite`);
+    extraDbPaths.push(secondPath);
+    process.env.DATABASE_PATH = secondPath;
+
+    migrate();
+    expect(getSchemaVersion()).toBe(MIGRATIONS.length);
+    expect(listCategories("expense", false).some((c) => c.name === "Only In First DB")).toBe(false);
+  });
+
+  it("maintains exact bidirectional parity between src/db/schema.ts and migrated SQLite schema", () => {
+    migrate();
+    const db = getDb();
+
+    const schemaExports: readonly unknown[] = Object.values(schema);
+    const schemaTables = schemaExports.filter((entry): entry is SQLiteTable => is(entry, SQLiteTable));
+    const schemaConfigs = schemaTables.map((table) => getTableConfig(table));
+
+    const dbTables = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all() as Array<{ name: string; sql: string }>;
+    const dbTableSql = new Map(dbTables.map((row) => [row.name, row.sql]));
+
+    // 1. Bidirectional table set equality.
+    expect(schemaConfigs.map((cfg) => cfg.name).sort()).toEqual(dbTables.map((row) => row.name).sort());
+
+    for (const cfg of schemaConfigs) {
+      const tableSql = dbTableSql.get(cfg.name);
+      expect(tableSql, `Missing table ${cfg.name} in sqlite_master`).toBeDefined();
+
+      // 2. Columns: names, order, SQL types, NOT NULL, PRIMARY KEY ordinals, defaults.
+      const dbCols = db.prepare(`PRAGMA table_info(${cfg.name})`).all() as Array<{
+        cid: number;
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      expect(cfg.columns.map((col) => col.name), `Column mismatch in ${cfg.name}`).toEqual(dbCols.map((col) => col.name));
+
+      const compositePkCols = cfg.primaryKeys.flatMap((pk) => pk.columns.map((col) => col.name));
+
+      for (const col of cfg.columns) {
+        const dbCol = dbCols.find((candidate) => candidate.name === col.name);
+        expect(dbCol, `Missing column ${cfg.name}.${col.name}`).toBeDefined();
+        if (!dbCol) continue;
+
+        expect(dbCol.type.toUpperCase(), `Type mismatch on ${cfg.name}.${col.name}`).toBe(col.getSQLType().toUpperCase());
+
+        // SQLite reports notnull=0 on single-column PRIMARY KEY without redundant NOT NULL,
+        // whereas Drizzle marks .primaryKey() columns as notNull=true internally.
+        if (!col.primary) {
+          expect(Boolean(dbCol.notnull), `NOT NULL mismatch on ${cfg.name}.${col.name}`).toBe(col.notNull);
+        }
+
+        const expectedPk = col.primary
+          ? 1
+          : compositePkCols.includes(col.name)
+            ? compositePkCols.indexOf(col.name) + 1
+            : 0;
+        expect(dbCol.pk, `PRIMARY KEY mismatch on ${cfg.name}.${col.name}`).toBe(expectedPk);
+
+        expect(dbCol.dflt_value, `DEFAULT mismatch on ${cfg.name}.${col.name}`).toBe(
+          expectedSqliteDefault(col.hasDefault, col.default)
+        );
+      }
+
+      // 3. Foreign keys (columns, target table/column, ON DELETE).
+      const dbFks = (
+        db.prepare(`PRAGMA foreign_key_list(${cfg.name})`).all() as Array<{
+          from: string;
+          table: string;
+          to: string;
+          on_delete: string;
+        }>
+      )
+        .map((fk) => `${fk.from}->${fk.table}.${fk.to}:${fk.on_delete.toLowerCase()}`)
+        .sort();
+
+      const schemaFks = cfg.foreignKeys
+        .flatMap((fk) => {
+          const ref = fk.reference();
+          const targetTable = getTableConfig(ref.foreignTable).name;
+          const onDelete = (fk.onDelete ?? "no action").toLowerCase();
+          return ref.columns.map((fromCol, i) => `${fromCol.name}->${targetTable}.${ref.foreignColumns[i].name}:${onDelete}`);
+        })
+        .sort();
+      expect(schemaFks, `Foreign key mismatch in ${cfg.name}`).toEqual(dbFks);
+
+      // 4. Named indexes (CREATE [UNIQUE] INDEX) and inline UNIQUE constraints.
+      const dbIndexList = db.prepare(`PRAGMA index_list(${cfg.name})`).all() as Array<{
+        name: string;
+        unique: number;
+        origin: string;
+      }>;
+
+      const indexColumns = (indexName: string) =>
+        (db.prepare(`PRAGMA index_info(${indexName})`).all() as Array<{ seqno: number; name: string }>)
+          .sort((a, b) => a.seqno - b.seqno)
+          .map((col) => col.name)
+          .join(",");
+
+      const dbNamedIndexes = dbIndexList
+        .filter((idx) => idx.origin === "c")
+        .map((idx) => `${idx.name}:${idx.unique}:${indexColumns(idx.name)}`)
+        .sort();
+
+      const schemaNamedIndexes = cfg.indexes
+        .map((idx) => `${idx.config.name}:${idx.config.unique ? 1 : 0}:${idx.config.columns.map(indexColumnName).join(",")}`)
+        .sort();
+      expect(schemaNamedIndexes, `Index mismatch in ${cfg.name}`).toEqual(dbNamedIndexes);
+
+      const dbUniques = dbIndexList
+        .filter((idx) => idx.origin === "u")
+        .map((idx) => indexColumns(idx.name))
+        .sort();
+
+      const schemaUniques = [
+        ...cfg.columns.filter((col) => col.isUnique).map((col) => col.name),
+        ...cfg.uniqueConstraints.map((constraint) => constraint.columns.map((col) => col.name).join(","))
+      ].sort();
+      expect(schemaUniques, `UNIQUE constraint mismatch in ${cfg.name}`).toEqual(dbUniques);
+
+      // 5. CHECK constraints (exact count and verbatim expressions).
+      const normalizedSql = (tableSql ?? "").replace(/\s+/g, " ");
+      const dbCheckCount = (normalizedSql.match(/CHECK\s*\(/gi) ?? []).length;
+      expect(cfg.checks.length, `CHECK count mismatch in ${cfg.name}`).toBe(dbCheckCount);
+      for (const chk of cfg.checks) {
+        const expression = sqlRawExpression(chk.value);
+        expect(normalizedSql, `Missing CHECK (${expression}) in ${cfg.name}`).toContain(`CHECK (${expression})`);
+      }
+    }
+  });
+});

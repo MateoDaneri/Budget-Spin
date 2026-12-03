@@ -1767,3 +1767,34 @@ section.panel + section.panel { margin-top: 16px; }
 .field-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--foreground); }
 .link-button { background: none; border: 0; padding: 0; color: var(--accent-dark); font: inherit; font-size: 12.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .link-button:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 2px; }
+
+/* Payment identity editor extends the Bills surface without changing its checklist. */
+.payment-profiles { margin-block: 24px; scroll-margin-top: 24px; }
+.profile-count, .profile-state { font-size: .85rem; color: var(--muted); }
+.profile-state { padding: 4px 10px; background: var(--ok-soft); color: var(--foreground); border-radius: 8px; }
+.profile-state[data-provisional="true"] { background: var(--panel-soft); border: 1px solid var(--line); }
+.profile-item { padding-block: 24px; border-bottom: 1px solid var(--line); }
+.profile-item:first-child { padding-top: 8px; }
+.profile-heading { display: flex; justify-content: space-between; gap: 16px; align-items: start; }
+.profile-heading h3, .profile-heading p { margin: 0 0 6px; }
+.profile-rules { list-style: none; padding: 0; margin-block: 12px; }
+.profile-rules li { display: flex; flex-wrap: wrap; gap: 8px 16px; overflow-wrap: anywhere; }
+.profile-rules li span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.profile-matches summary, .profile-edit summary, .profile-inactive summary { cursor: pointer; padding-block: 10px; }
+.profile-payments { list-style: none; padding: 0; margin-block: 8px 16px; }
+.profile-payments li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-block: 14px; border-bottom: 1px solid var(--line); }
+.profile-payments li > div { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
+.profile-payments strong { font-variant-numeric: tabular-nums; }
+.profile-assignment { font-size: .85rem; max-width: 28ch; }
+.profile-rule-fields { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.profile-rule-fields legend { padding-inline: 8px; font-weight: 600; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.profile-create { margin-top: 24px; }
+.profile-create form, .profile-edit form { margin-top: 16px; }
+.profile-link-history { margin-top: 24px; }
+@media (max-width: 600px) {
+  .profile-rule-fields { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .profile-heading { flex-wrap: wrap; }
+  .profile-payments form, .profile-payments .button { width: 100%; }
+  .profile-assignment { max-width: none; }
+}

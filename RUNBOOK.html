@@ -601,6 +601,7 @@ data.</p>
 <p>Production assumptions encoded in
 <code>docker-compose.prod.yml</code>:</p>
 <ul>
+<li>Compose project name is pinned to <code>name: budget-spin</code> (container <code>budget-spin-app-1</code> regardless of checkout directory).</li>
 <li>Traefik Docker network defaults to <code>proxy</code>.</li>
 <li>Traefik entrypoint defaults to <code>websecure</code>.</li>
 <li>TLS defaults to enabled.</li>
@@ -610,88 +611,86 @@ data.</p>
 <p>Adjust those values in <code>.env.production</code> on the server if
 needed.</p>
 <h2 id="production-first-setup">Production First Setup</h2>
-<p>On the server, clone or copy this repo to the target directory. The
-examples below use <code>/opt/budgetspin</code>.</p>
-<div id="cb12" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cp</span> .env.production.example .env.production</span></code></pre></div>
-</div>
+<p>Production runs the immutable image built and scanned by CI (<code>ghcr.io/mateodaneri/budget-spin:sha-&lt;short&gt;</code>). The server never builds images.</p>
+<p>On the server, clone or copy this repo to the target directory. The examples below use <code>/opt/budgetspin</code>.</p>
+<pre class="bash"><code>cd /opt/budgetspin
+cp .env.production.example .env.production</code></pre>
 <p>Edit <code>.env.production</code> and set a long random value:</p>
 <pre class="text"><code>BUDGETSPIN_AUTH_SECRET=replace-with-a-long-random-secret</code></pre>
 <p>If the Traefik Docker network is not <code>proxy</code>, set:</p>
 <pre class="text"><code>TRAEFIK_DOCKER_NETWORK=actual-network-name</code></pre>
-<p>If Traefik is not using <code>websecure</code> or does not terminate
-TLS for this private hostname, set the matching values:</p>
+<p>If Traefik is not using <code>websecure</code> or does not terminate TLS for this private hostname, set the matching values:</p>
 <pre class="text"><code>TRAEFIK_ENTRYPOINT=web
 TRAEFIK_TLS=false</code></pre>
-<p>Confirm the Traefik network exists:</p>
-<div id="cb16" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> network inspect proxy</span></code></pre></div>
-</div>
-<p>Build and start production:</p>
-<div id="cb17" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span></span></code></pre></div>
-</div>
+<p>Confirm the Traefik network exists, authenticate to GHCR with a fine-grained PAT (<code>read:packages</code> only), install the root-owned deploy script, and run the first deploy:</p>
+<pre class="bash"><code>docker network inspect proxy
+printf '%s\n' "$GHCR_READ_PAT" | docker login ghcr.io -u &lt;github-user&gt; --password-stdin
+sudo install -o root -g root -m 0755 scripts/server-deploy.sh /opt/budgetspin/deploy.sh
+/opt/budgetspin/deploy.sh sha-&lt;7-char-commit&gt;</code></pre>
 <p>Check status:</p>
-<div id="cb18" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml ps</span>
-<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
+<pre class="bash"><code>docker compose --env-file .env.production -f docker-compose.prod.yml ps
+docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 app</code></pre>
 <h2 id="mac-hostname">Mac Hostname</h2>
-<p>Add the server Tailscale IP to <code>/etc/hosts</code> on the
-Mac:</p>
-<pre class="text"><code>100.x.y.z budget-spin.ts.local</code></pre>
+<p>Add the server Tailscale IP to <code>/etc/hosts</code> on the Mac (and optionally <code>uptime.ts.local</code> for Phase 7 monitoring):</p>
+<pre class="text"><code>100.x.y.z budget-spin.ts.local uptime.ts.local</code></pre>
 <p>Then verify resolution and route from the Mac:</p>
-<div id="cb20" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-k</span> <span class="at">-I</span> https://budget-spin.ts.local/login</span></code></pre></div>
-</div>
+<pre class="bash"><code>curl -k -I https://budget-spin.ts.local/login</code></pre>
 <p>If <code>TRAEFIK_TLS=false</code>, use:</p>
-<div id="cb21" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-I</span> http://budget-spin.ts.local/login</span></code></pre></div>
-</div>
+<pre class="bash"><code>curl -I http://budget-spin.ts.local/login</code></pre>
 <h2 id="deployments">Deployments</h2>
-<p>Normal flow:</p>
+<div class="callout warn"><strong>Status (2026-12-03):</strong> Repo-side automation (<code>scripts/server-deploy.sh</code>, <code>scripts/deploy-prod.sh</code>, <code>docker-compose.prod.yml</code>, <code>.github/workflows/deploy.yml</code>, <code>docker-compose.monitoring.yml</code>, and <code>tests/operational/test_server_deploy.py</code>) is implemented and verified locally with stubbed tests. One-time live server setup (<code>deploy</code> user, restricted SSH key, GHCR <code>read:packages</code> PAT, GitHub <code>production</code> secrets, <code>BUDGETSPIN_CD_ENABLED=true</code>) and live rehearsals are <strong>pending execution on the server</strong>.</div>
+<h3>Normal flow (CI → CD)</h3>
 <ol type="1">
-<li>Develop locally.</li>
-<li>Run typecheck/tests locally.</li>
-<li>Commit changes.</li>
-<li>Push or otherwise make the commit available on the server.</li>
-<li>SSH to the server over Tailscale.</li>
-<li>Pull latest code.</li>
-<li>Rebuild and recreate the production container.</li>
-<li>Verify logs and <code>/login</code>.</li>
+<li>Push or merge a PR to <code>main</code>.</li>
+<li><code>.github/workflows/ci.yml</code> runs <code>checks</code>, <code>secrets-scan</code>, <code>dependency-scan</code>, then <code>image</code> (amd64 build → Trivy SARIF/JSON + SBOM + Trivy gate → push <code>ghcr.io/mateodaneri/budget-spin:sha-&lt;7hex&gt;</code> and <code>:latest</code>).</li>
+<li><code>.github/workflows/deploy.yml</code> triggers via <code>workflow_run</code> on successful <code>CI</code> for a <code>push</code> to <code>main</code> in this repository, gated by repository variable <code>BUDGETSPIN_CD_ENABLED == 'true'</code>.</li>
+<li>The <code>deploy</code> job (<code>permissions: contents: read</code>, <code>environment: production</code>, <code>concurrency: deploy-production</code> with <code>cancel-in-progress: false</code>, zero third-party actions) connects over native <code>openssh-client</code> with <code>StrictHostKeyChecking=yes</code> + pinned <code>DEPLOY_KNOWN_HOSTS</code> and passes only <code>sha-&lt;7hex&gt;</code> to the server's forced command <code>/opt/budgetspin/deploy.sh</code>.</li>
 </ol>
-<p>This repo must have commits and a git remote before the
-<code>git pull</code> based flow works. If the server is bootstrapped by
-copying files instead, keep <code>.env.production</code> and the Docker
-volume on the server and do not overwrite them from the Mac.</p>
-<p>Manual deployment on the server:</p>
-<div id="cb22" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> pull <span class="at">--ff-only</span></span>
-<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span> <span class="at">--remove-orphans</span></span>
-<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
-<p>Remote deployment from the Mac:</p>
-<div id="cb23" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_SSH_TARGET</span><span class="op">=</span>user@server <span class="ex">./scripts/deploy-prod.sh</span></span></code></pre></div>
-</div>
-<p>Optional deployment variables:</p>
-<div id="cb24" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_REMOTE_DIR</span><span class="op">=</span>/opt/budgetspin</span>
-<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a><span class="va">BUDGETSPIN_BRANCH</span><span class="op">=</span>main</span></code></pre></div>
-</div>
+<h3>Server-side deploy sequence (<code>scripts/server-deploy.sh</code>)</h3>
+<p>Every deploy — CI or break-glass — executes the exact same script (<code>/opt/budgetspin/deploy.sh</code>), passing <code>--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"</code> (matching top-level <code>name: budget-spin</code> in <code>docker-compose.prod.yml</code> so any checkout path targets the same <code>budget-spin-app-1</code> container and never spawns a duplicate against <code>budgetspin-prod-data</code>) and exporting <code>BUDGETSPIN_IMAGE</code> + <code>BUDGETSPIN_TAG</code>:</p>
+<ol type="1">
+<li><strong>Validate input:</strong> allowlist <code>^sha-[0-9a-f]{7,40}$</code> (rejects anything else before touching Docker, never echoing untrusted input), plus validation of <code>BUDGETSPIN_COMPOSE_PROJECT</code> and <code>BUDGETSPIN_IMAGE</code>. <code>--no-pull</code> is allowed <strong>only</strong> in local mode (<code>SSH_ORIGINAL_COMMAND</code> unset) and rejected in SSH forced-command mode.</li>
+<li><strong>Lock:</strong> creates <code>/opt/budgetspin/.deploy.lock</code> so CI and human break-glass cannot overlap.</li>
+<li><strong>Pre-deploy SQLite backup (Phase 6):</strong> runs <code>VACUUM INTO</code> via <code>node:sqlite</code> (inside the running container, or a one-shot container with <code>traefik.enable=false</code> and <code>--pull never</code> in <code>--no-pull</code> mode if stopped) into a unique per-invocation temp file <code>/app/data/backups/.budgetspin-predeploy-&lt;UTC&gt;-&lt;pid&gt;-&lt;rand&gt;.tmp.sqlite</code>, sets mode <code>0600</code> (dir <code>0700</code>), verifies <code>PRAGMA integrity_check</code>, and publishes atomically without overwriting (<code>linkSync</code>) to <code>/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;-&lt;rand&gt;.sqlite</code>. On any error, cleanup removes <strong>only</strong> this invocation's temp file and never touches pre-existing backups; on success, older pre-deploy files are pruned keeping the newest <code>${BUDGETSPIN_BACKUP_KEEP:-10}</code>. Skips cleanly on a first-ever deploy with no database yet.</li>
+<li><strong>Pull &amp; resolve immutable image ID (Phase 4):</strong> <code>docker compose --project-name budget-spin --env-file .env.production -f docker-compose.prod.yml pull --quiet app</code>, then resolves the exact immutable <code>sha256:…</code> image ID via <code>docker image inspect --format '{{.Id}}' "$IMAGE:$TAG"</code>. In local <code>--no-pull</code> mode, the local image and its <code>sha256:…</code> ID are verified up front before backup, pull is skipped, and <code>--pull never</code> is passed to both <code>compose run</code> and <code>compose up</code> so Docker never contacts GHCR.</li>
+<li><strong>Explicit one-shot migration (Phase 6):</strong> <code>docker compose … run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs</code> (with <code>--pull never</code> in <code>--no-pull</code> mode). Removing <code>node migrate.mjs &amp;&amp;</code> from <code>command:</code> stops startup-time migration so <code>deploy.sh</code> runs <code>backup → migrate.mjs → up -d</code> explicitly. If migration fails, the deploy aborts before <code>up -d</code> so the old container keeps running; the backup from step 3 is the restore point. <em>(Note: request-path helpers in <code>src/db/repository.ts</code> still call idempotent <code>migrate()</code> as an in-app safeguard, so starting the container directly without <code>deploy.sh</code> can still trigger schema updates on first request; fully separating app runtime from DDL is a future multi-replica concern.)</em></li>
+<li><strong>Start &amp; verify:</strong> <code>up -d --remove-orphans app</code> (with <code>--pull never</code> in <code>--no-pull</code> mode) → bounded Docker healthcheck wait (<code>BUDGETSPIN_HEALTH_RETRIES</code>, default <code>36</code> × <code>5s</code>) → verify running container's immutable <code>.Image</code> ID equals the resolved <code>sha256:…</code> ID (and <code>.Config.Image</code> matches the requested ref) → internal <code>GET http://127.0.0.1:3000/login</code> smoke check (<code>200</code>) → append timestamped result to <code>/opt/budgetspin/deploy-history.log</code>.</li>
+</ol>
+<table>
+<thead><tr><th>Exit code</th><th>Step failed</th><th>Operator action</th></tr></thead>
+<tbody>
+<tr><td><code>2</code></td><td>Usage / tag / config</td><td>Fix tag (<code>sha-&lt;7..40 lowercase hex&gt;</code>) or missing <code>.env.production</code> / compose file.</td></tr>
+<tr><td><code>3</code></td><td>Pre-deploy backup</td><td>Nothing was changed; check disk space and SQLite integrity on server.</td></tr>
+<tr><td><code>4</code></td><td>Pull / local image check</td><td>Verify GHCR <code>read:packages</code> login and tag existence (or local image for <code>--no-pull</code>).</td></tr>
+<tr><td><code>5</code></td><td>Migration</td><td>App was <strong>not</strong> restarted; inspect migration error on server, restore from <code>/app/data/backups/</code> if schema mutated.</td></tr>
+<tr><td><code>6</code></td><td><code>compose up</code> / image mismatch</td><td>Check <code>docker compose ps</code> and <code>docker inspect</code> on server.</td></tr>
+<tr><td><code>7</code></td><td>Healthcheck timeout / unhealthy</td><td>Inspect <code>docker compose logs --tail=100 app</code>; roll back to previous tag.</td></tr>
+<tr><td><code>8</code></td><td>Smoke check (<code>GET /login</code>)</td><td>App started healthy but <code>/login</code> did not return <code>200</code>; inspect logs and roll back.</td></tr>
+<tr><td><code>9</code></td><td>Deploy lock busy</td><td>Wait for active deploy; if confirmed stale, <code>rmdir /opt/budgetspin/.deploy.lock</code>.</td></tr>
+</tbody>
+</table>
+<h3>Break-glass deploy (human workstation or server shell)</h3>
+<p>Use when GitHub Actions is unavailable or for an emergency rollback. Uses a <strong>human</strong> SSH account (not the CI deploy key):</p>
+<pre class="bash"><code># From workstation (pull from GHCR):
+BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;hex&gt; ./scripts/deploy-prod.sh
+
+# From workstation when GitHub/GHCR is down (image already cached on server):
+BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;hex&gt; ./scripts/deploy-prod.sh
+
+# Directly on the server:
+/opt/budgetspin/deploy.sh sha-&lt;hex&gt;
+/opt/budgetspin/deploy.sh --no-pull sha-&lt;hex&gt;</code></pre>
+<h3 id="cd-one-time-setup">CD: one-time server setup (pending live execution)</h3>
+<ol type="1">
+<li><strong>Dedicated deploy user &amp; immutable script:</strong> create <code>$DEPLOY_USER</code> on the server with access to <code>/opt/budgetspin</code> and Docker. Install <code>scripts/server-deploy.sh</code> as <code>/opt/budgetspin/deploy.sh</code> owned by <code>root:root</code>, mode <code>0755</code> (must <strong>not</strong> be writable by <code>$DEPLOY_USER</code>).</li>
+<li><strong>Restricted SSH key:</strong> generate a dedicated ed25519 keypair for CI and restrict it in <code>~$DEPLOY_USER/.ssh/authorized_keys</code> so the key can only invoke <code>/opt/budgetspin/deploy.sh</code>:
+<pre class="text"><code>restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 AAAA... budgetspin-ci</code></pre>
+Verify that <code>ssh -i &lt;ci-key&gt; $DEPLOY_USER@$SERVER_TS_HOST bash</code> is rejected (exit <code>2</code>, no shell).</li>
+<li><strong>GHCR pull-only auth:</strong> create a fine-grained GitHub PAT with <strong><code>read:packages</code> only</strong> and run <code>docker login ghcr.io</code> as <code>$DEPLOY_USER</code> on the server.</li>
+<li><strong>GitHub environment &amp; secrets:</strong> in Settings → Environments → <code>production</code>, configure <code>SSH_DEPLOY_KEY</code>, <code>DEPLOY_KNOWN_HOSTS</code> (pinned server host key verified out-of-band — never TOFU in Actions), <code>DEPLOY_HOST</code>, and <code>DEPLOY_USER</code>.</li>
+<li><strong>Network path decision:</strong> GitHub-hosted <code>ubuntu-latest</code> runners must reach <code>DEPLOY_HOST</code> over SSH. If the server is only reachable inside a private Tailscale tailnet, decide and wire that path (e.g. an ephemeral Tailscale connection or self-hosted runner) before enabling auto-CD. Until then, keep <code>BUDGETSPIN_CD_ENABLED</code> unset/false and deploy via <code>scripts/deploy-prod.sh</code> over Tailscale.</li>
+<li><strong>Enable automatic CD:</strong> set repository variable <code>BUDGETSPIN_CD_ENABLED=true</code> once steps 1–5 are verified.</li>
+</ol>
 <h2 id="ci-image-gate-and-accepted-risks">CI Image Gate And Accepted Risks</h2>
 <p>The image job reports vulnerabilities before enforcing the CRITICAL/HIGH gate. SARIF goes to GitHub code scanning, Trivy JSON is retained for manual DefectDojo import, and syft produces the SBOM.</p>
 <div class="callout"><strong>Gate-only suppression.</strong>
@@ -705,21 +704,31 @@ Risk acceptances live in <code>.trivyignore-gate</code> and apply only to the bl
 </ol>
 <p>At expiry Trivy stops honoring the entry and the gate becomes red again. Remove the entry earlier if a base-image update or runtime change eliminates the finding.</p>
 <h2 id="rollback">Rollback</h2>
-<p>Rollback assumes the previous commit is still available in git.</p>
-<div id="cb25" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> /opt/budgetspin</span>
-<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> log <span class="at">--oneline</span> <span class="at">-5</span></span>
-<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> checkout <span class="op">&lt;</span>known-good-commit<span class="op">&gt;</span></span>
-<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml build <span class="at">--pull</span><span class="op">=</span>false</span>
-<span id="cb25-5"><a href="#cb25-5" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml up <span class="at">-d</span> <span class="at">--remove-orphans</span></span></code></pre></div>
-</div>
-<p>After rollback, verify:</p>
-<div id="cb26" class="sourceCode">
-<div class="sourceCode"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml ps</span>
-<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml logs <span class="at">--tail</span><span class="op">=</span>100 app</span></code></pre></div>
-</div>
+<p>Every pushed <code>main</code> build produces an immutable image tag (<code>sha-&lt;7hex&gt;</code>) in GHCR and stays cached on the server after deploy. Rollback re-deploys a known-good tag without rebuilding.</p>
+<h3>Primary path (GitHub Actions UI — Phase 5)</h3>
+<ol type="1">
+<li>Identify the last known-good tag from <code>/opt/budgetspin/deploy-history.log</code> on the server or from GHCR / previous green <code>Deploy</code> runs.</li>
+<li>In GitHub: <strong>Actions → Deploy → Run workflow</strong> → enter <code>tag = sha-&lt;7hex&gt;</code> → <strong>Run workflow</strong>. (Deliberately not gated by <code>BUDGETSPIN_CD_ENABLED</code>, so rollback still works if automatic CD is turned off during an incident.)</li>
+</ol>
+<h3>Break-glass path (GitHub Actions or GHCR down)</h3>
+<pre class="bash"><code># On the server, check recent deployed tags and locally cached images:
+tail -n 10 /opt/budgetspin/deploy-history.log
+docker images ghcr.io/mateodaneri/budget-spin
+
+# Roll back locally without hitting GHCR:
+/opt/budgetspin/deploy.sh --no-pull sha-&lt;known-good&gt;
+
+# Or remotely from a human workstation:
+BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=&lt;human-user&gt;@$SERVER_TS_HOST BUDGETSPIN_TAG=sha-&lt;known-good&gt; ./scripts/deploy-prod.sh</code></pre>
+<h3>Schema compatibility (expand/contract — Phase 6)</h3>
+<p>Because migrations run in a separate one-shot step while the old container still serves, and rollback restarts an older app image against the current SQLite schema, keep migrations <strong>expand/contract</strong>:</p>
+<ol type="1">
+<li><strong>Expand:</strong> add new nullable columns/tables first so both old and new app versions work against the schema.</li>
+<li><strong>Migrate &amp; deploy:</strong> ship the new app code using the new schema.</li>
+<li><strong>Contract:</strong> drop obsolete columns/tables only in a later release after rollback to the pre-expand image is no longer needed.</li>
+</ol>
+<p>If a release already applied an incompatible schema change, restore the matching pre-deploy backup from <code>/app/data/backups/</code> (see <a href="#production-data">Production Data</a>) before starting the older tag.</p>
+<div class="callout warn"><strong>Live rehearsal pending:</strong> timed rollback drill (<code>sha-N</code> → <code>sha-N-1</code> via <code>workflow_dispatch</code> and <code>--no-pull</code> break-glass) has not yet been executed on the live server. Record observed MTTR here once rehearsed.</div>
 <h2 id="promote-dev-data-to-production">Promote Dev Data To Production</h2>
 <div class="callout danger"><strong>This replaces the complete production database.</strong>
 It does not merge records. Back up production first and avoid writing new records during promotion.</div>
@@ -818,6 +827,14 @@ docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail
 <code>password_hash</code>/<code>password_salt</code> for <code>users.id = &apos;mdaneri&apos;</code>.
 Re-check the source volume instead of creating a new password.</div>
 <h2 id="production-data">Production Data</h2>
+<h3>Automatic pre-deploy backups (Phase 6)</h3>
+<p>Before every deploy, <code>/opt/budgetspin/deploy.sh</code> runs SQLite <code>VACUUM INTO</code> via <code>node:sqlite</code> into a unique per-invocation temp file inside <code>/app/data/backups/</code>, sets mode <code>0600</code> (dir <code>0700</code>), verifies <code>PRAGMA integrity_check</code>, and publishes atomically without overwriting (<code>linkSync</code>) to <code>/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;-&lt;rand&gt;.sqlite</code> inside <code>budgetspin-prod-data</code>, keeping the newest <code>${BUDGETSPIN_BACKUP_KEEP:-10}</code> files. If backup fails when an existing DB is present, only the temp staging file is cleaned up (pre-existing backups are never deleted or modified) and the deploy aborts before <code>pull</code> and <code>migrate</code>.</p>
+<div class="callout warn"><strong>Off-host backups remain separate.</strong> Volume-local pre-deploy backups protect against failed migrations or app bugs, not host disk loss.</div>
+<p>List and copy out a pre-deploy backup:</p>
+<pre class="bash"><code>docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app ls -la /app/data/backups
+docker compose --env-file .env.production -f docker-compose.prod.yml cp \
+  "app:/app/data/backups/budgetspin-predeploy-&lt;UTC&gt;-&lt;tag&gt;-&lt;rand&gt;.sqlite" ./restore.sqlite</code></pre>
+<h3>Ad-hoc manual backup and restore</h3>
 <p>Before destructive operations or risky migrations, create a SQLite
 backup from inside the app container. This uses SQLite
 <code>VACUUM INTO</code> through Node’s <code>node:sqlite</code> module,
@@ -840,22 +857,22 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb28-1"><a href=
 <h2 id="itau-import">Itaú email import (experimental)</h2>
 <div class="callout"><strong>Keep the profile disabled</strong> until the email format, matching, review and reconciliation have been validated for the intended account. A notice is not a statement or proof of settlement, and not every transaction is guaranteed to be captured.</div>
 <p>For personal Gmail accounts IMAP is already enabled. Google documents <code>imap.gmail.com:993</code> with TLS. The importer reads mail over IMAP only, authenticated with an app password (the Gmail API / OAuth path was removed). Enable 2-Step Verification and create a dedicated password at <a href="https://myaccount.google.com/apppasswords">Google App Passwords</a>. Google recommends OAuth over app passwords; they may be unavailable with Advanced Protection, security-key-only 2-Step Verification or organization accounts, and are revoked when the account password changes. See <a href="https://support.google.com/mail/answer/185833">Google's guidance</a> and <a href="https://support.google.com/mail/answer/7126229">Gmail IMAP settings</a>. Prefer a dedicated mailbox: read-only IMAP mode does not limit the authority of a stolen credential. Keep the password out of commands, chat and tracked files.</p>
-<p>Set <code>ITAU_IMAP_HOST</code>, <code>ITAU_IMAP_PORT</code>, <code>ITAU_IMAP_USER</code>, <code>ITAU_IMAP_PASSWORD</code> and a distinct random <code>INGEST_TOKEN</code> in the protected, untracked <code>.env.production</code>. The mailbox defaults to <code>INBOX</code>. Compose must read that file for interpolation so the app and scheduler get the same token. An exported <code>INGEST_TOKEN</code> in the shell takes precedence for interpolation; unset it if it differs from the value in the file.</p>
+<p>Set <code>ITAU_IMAP_HOST</code>, <code>ITAU_IMAP_PORT</code>, <code>ITAU_IMAP_USER</code> and <code>ITAU_IMAP_PASSWORD</code> in the protected, untracked <code>.env.production</code> (or stage the private IMAP file, below). The mailbox defaults to <code>INBOX</code>. The trigger token is <strong>not</strong> a variable: stage it once with <code>python3 scripts/install-ingest-token.py</code> (see <a href="#scheduler-activation">Scheduler activation</a>), then start the profile:</p>
 <pre><code>docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest ps
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest logs --tail=50 ingest
 docker compose --env-file .env.production -f docker-compose.prod.yml stop ingest</code></pre>
-<p>The scheduler receives only <code>INGEST_TOKEN</code> and <code>INGEST_INTERVAL</code> and calls the app over HTTP on a dedicated internal network. The traffic is not encrypted between containers, so host and network access must be trusted. The endpoint remains reachable wherever the app is reachable; its token permits triggering imports. The overlap guard is per Node process: multiple app replicas need a shared lock. Concurrent calls return 409. Endpoint errors are generic; handle operational records carefully.</p>
+<p>The scheduler receives only <code>INGEST_INTERVAL</code> and the read-only token file, runs hardened (non-root, read-only filesystem, no capabilities, PID limit) and calls the app over HTTP on a dedicated internal network. The traffic is not encrypted between containers, so host and network access must be trusted. The endpoint remains reachable wherever the app is reachable; its token permits triggering imports. The overlap guard is per Node process: multiple app replicas need a shared lock. Concurrent calls return 409. Endpoint errors are generic; handle operational records carefully.</p>
 <p>The importer stores IMAP <code>UIDVALIDITY</code> and the last processed UID in SQLite, keyed by mailbox identity. With no cursor, or when UIDVALIDITY changes, it starts at UID 1. Each trigger processes at most ten batches of 500 UID positions, reading headers first and downloading only matching candidate bodies, limited to 1 MiB. Checkpoints are saved after a complete batch. A candidate notice that cannot be imported (any reason in <a href="#quarantine">Quarantine</a>) is retained in a private quarantine by UID and UIDVALIDITY with a reason code, retried in bounded batches and surfaced as a sync error for review; the rest of the batch continues. Deleted or archived notices and locators from an earlier UIDVALIDITY remain pending for manual review. Oversized (over 1 MiB) or incomplete candidates are quarantined too instead of failing the batch. Messages removed before processing cannot be recovered. Message-ID avoids reinserting the same email, but does not reconcile distinct notices for the same purchase. Imported entries start as pending.</p>
 <p>The supported debit purchase format requires an approved debit-card subject, merchant after <code>Realizado en</code>, and an amount with decimal dot in pesos or dollars; comma thousands groups are accepted. Other formats remain in the quarantine.</p>
 <p>On the Docker host, <code>python3 scripts/install-imap-secret.py</code> stages a Gmail address and app password in a mode-0600 file without shell arguments or logs; use <code>--replace</code> for an existing file. This does not start a scheduler. The read-only probe <code>python3 scripts/probe-imap-secret.py</code> checks the login and opens <code>INBOX</code> read-only without reading messages.</p>
 <div class="callout"><strong>Leftovers from the removed Gmail API path are no longer read.</strong> <code>/app/data/gmail-oauth.json</code> (OAuth client and refresh token; treat as a secret), <code>/app/data/ingest-state/gmail-state.json</code> (checkpoint and quarantined Gmail IDs) and the provider selector <code>/app/data/ingest-provider</code>. They are not deleted automatically; remove them deliberately, keeping backups in mind.</div>
-<p>The scheduler image is pinned by digest in Compose. Review and verify a new digest when updating it. Avoid exposing <code>compose config</code> output because interpolation reveals secrets.</p>
+<p>The scheduler image is pinned by digest in Compose. Review and verify a new digest when updating it. Avoid exposing <code>compose config</code> output: it expands the app's <code>env_file</code>, which holds secrets.</p>
 <h3>Splitwise synchronization and imported categories</h3>
-<p>The optional <code>splitwise-ingest</code> Compose profile triggers a separate authenticated endpoint every 3600 seconds by default (<code>SPLITWISE_INGEST_INTERVAL</code>); it requires the same dedicated <code>INGEST_TOKEN</code> configured in the app. It is disabled until explicitly started. Install the key at <code>/app/data/splitwise-api-key</code>. The file must be owner-only. Install the personal API key over a private stdin stream, for example from the computer that holds the file, with Docker access on the server:</p>
+<p>The optional <code>splitwise-ingest</code> Compose profile triggers a separate authenticated endpoint every 3600 seconds by default (<code>SPLITWISE_INGEST_INTERVAL</code>); it uses the same trigger token file as the <code>ingest</code> profile. It is disabled until explicitly started. Install the key at <code>/app/data/splitwise-api-key</code>. The file must be owner-only. Install the personal API key over a private stdin stream, for example from the computer that holds the file, with Docker access on the server:</p>
 <pre><code>docker exec -i --user 0 budget-spin-app-1 node /app/install-provider-secret.mjs splitwise &lt; /private/path/splitwise-key</code></pre>
 <p>The installer refuses to overwrite an existing file. Do not put credentials in shell arguments, chat, logs or the repository. Configure the app and recreate it using the verified production image before starting either scheduler; do not rebuild an older checkout during activation. Protect the data volume and any backups containing provider files. Rotate credentials explicitly when needed.</p>
-<p>On an installation using <code>scripts/activate-sync.py</code>, the Itaú check accepts the private IMAP file <code>/app/data/imap-credentials.json</code> or, if it is absent, <code>ITAU_IMAP_USER</code> / <code>ITAU_IMAP_PASSWORD</code> in the app; Splitwise uses <code>/app/data/splitwise-api-key</code>. After installing a credential, run <code>python3 scripts/activate-sync.py itau --check</code> or <code>python3 scripts/activate-sync.py splitwise --check</code> on the Docker host. To start it, repeat without <code>--check</code> with Docker access. It creates an owner-only trigger token, attaches the app to a dedicated internal network, and starts the selected pinned scheduler container. Its first check begins immediately. The token is mounted read-only into the schedulers, without provider credentials. The script refuses existing scheduler names and does not replace containers.</p>
+<p>Before starting either profile, the provider credential must be in place: for Itaú the private IMAP file <code>/app/data/imap-credentials.json</code> or, if it is absent, <code>ITAU_IMAP_USER</code> / <code>ITAU_IMAP_PASSWORD</code> in the app; for Splitwise <code>/app/data/splitwise-api-key</code>. The sidecars never receive provider credentials. Activation is in <a href="#scheduler-activation">Scheduler activation</a>.</p>
 <p>Splitwise records are stored separately by account and expense ID and are not added to budget totals. The dashboard's observed-spending view can pair them with bank notices; the rules are in <a href="FINANCIAL-RULES.html">FINANCIAL-RULES</a>. The authenticated user's paid and owed shares are stored as decimal strings. Payments and deletion flags are preserved when supplied by Splitwise; records absent from a response are not assumed deleted. The page shows the latest 200 stored records and last successful synchronization. Real-account behavior and provider rate limits still need verification.</p>
 <p>Each run is either a full pass or an incremental pass:</p>
 <table>
@@ -889,36 +906,53 @@ docker compose --env-file .env.production -f docker-compose.prod.yml stop ingest
 <h3>Environment variables (names only; values live in the untracked <code>.env.production</code>)</h3>
 <table>
 <tr><th>Variable</th><th>Read by</th><th>Notes</th></tr>
-<tr><td><code>INGEST_TOKEN</code></td><td>app + Compose schedulers</td><td>Bearer for both trigger routes. 32–256 chars of <code>[A-Za-z0-9_-]</code>; anything else, or the old example placeholder, makes the routes answer 503. If unset, the app reads <code>/app/data/ingest-token</code> (must be a mode-0600 file). Separate from <code>BUDGETSPIN_AUTH_SECRET</code>.</td></tr>
+<tr><td><code>INGEST_TOKEN_FILE</code></td><td>Compose (interpolation) and <code>install-ingest-token.py</code></td><td>Host path of the trigger token file mounted into both schedulers; default <code>./.ingest-token</code> next to <code>docker-compose.prod.yml</code> (git- and docker-ignored). Mode 0600, owner uid 1000. Custom token paths must live outside the repository checkout (the installer refuses non-<code>.ingest-token</code> paths inside the checkout). An exported empty <code>INGEST_TOKEN_FILE=""</code> while <code>.env.production</code> defines a non-empty path is rejected as ambiguous.</td></tr>
+<tr><td><code>BUDGETSPIN_APP_CONTAINER</code></td><td><code>install-ingest-token.py</code> (optional)</td><td>Target app container name; defaults to <code>budget-spin-app-1</code> (matching <code>name: budget-spin</code> pinned in <code>docker-compose.prod.yml</code>).</td></tr>
+<tr><td><code>BUDGETSPIN_INSTALL_LOCK_FILE</code></td><td><code>install-ingest-token.py</code> (optional)</td><td>Override path for the app-scoped exclusive lock (default <code>~/.local/share/budgetspin/install-token.lock</code>, mode <code>0700</code> dir / <code>0600</code> file, <code>O_NOFOLLOW</code>).</td></tr>
+<tr><td><code>INGEST_TOKEN</code></td><td>app only (legacy override)</td><td><strong>Do not set.</strong> If present it wins over <code>/app/data/ingest-token</code>, so the schedulers (which read the file) get 401; <code>install-ingest-token.py</code> refuses to run while it is set. Token format: 32–256 chars of <code>[A-Za-z0-9_-]</code>; anything else, or the old example placeholder, makes the routes answer 503.</td></tr>
 <tr><td><code>INGEST_INTERVAL</code></td><td><code>ingest</code> scheduler</td><td>Seconds between Itaú passes (default 900).</td></tr>
 <tr><td><code>SPLITWISE_INGEST_INTERVAL</code></td><td><code>splitwise-ingest</code> scheduler</td><td>Seconds between Splitwise syncs (default 3600).</td></tr>
 <tr><td><code>ITAU_IMAP_HOST</code>, <code>ITAU_IMAP_PORT</code>, <code>ITAU_IMAP_USER</code>, <code>ITAU_IMAP_PASSWORD</code>, <code>ITAU_IMAP_MAILBOX</code></td><td>app (IMAP)</td><td>Port defaults to 993, mailbox to <code>INBOX</code>.</td></tr>
 <tr><td><code>ITAU_IMAP_CREDENTIALS_PATH</code></td><td>app (IMAP)</td><td>Private JSON <code>{"user","password"}</code> used when the user/password variables are unset (default <code>/app/data/imap-credentials.json</code>).</td></tr>
 <tr><td><code>ITAU_IMAP_STATE_DIR</code></td><td>app (IMAP)</td><td>Quarantine directory (default <code>/app/data/ingest-state</code>).</td></tr>
 <tr><td><code>ITAU_IMAP_AUTHSERV_ID</code></td><td>app (IMAP)</td><td>Optional. authserv-id of the mailbox provider's own <code>Authentication-Results</code> header; see <a href="#sender-auth">Sender authentication</a>. Unset = topmost header only (weaker).</td></tr>
+<tr><td><code>ITAU_IMAP_SENDER_AUTH_MODE</code></td><td>app (IMAP)</td><td>Optional. <code>observe</code> (default when unset or blank) or <code>enforce</code> (quarantine notices whose verdict is not <code>pass</code>); any other value makes the pass fail. See <a href="#sender-auth">Sender authentication</a>.</td></tr>
 <tr><td><code>SPLITWISE_API_KEY</code></td><td>app (Splitwise)</td><td>Read by the code but <strong>not listed</strong> in <code>.env.production.example</code>. Preferred: the private file <code>/app/data/splitwise-api-key</code>.</td></tr>
 </table>
 
-<h3>Two activation paths — pick one</h3>
+<h3 id="scheduler-activation">Scheduler activation (single path)</h3>
+<p>One way to run the schedulers: the Compose profiles <code>ingest</code> (Itaú, <code>/api/ingest/itau</code>) and <code>splitwise-ingest</code> (<code>/api/ingest/splitwise</code>). Both sidecars share the same hardening and the same token file:</p>
 <table>
-<tr><th></th><th>Compose profiles</th><th><code>scripts/activate-sync.py</code></th></tr>
-<tr><td>Schedulers</td><td><code>ingest</code>, <code>splitwise-ingest</code> services</td><td><code>budgetspin-gmail-scheduler</code> (Itaú over IMAP; historical name), <code>budgetspin-splitwise-scheduler</code> containers (<code>docker run</code>, outside Compose)</td></tr>
-<tr><td>Token</td><td><code>INGEST_TOKEN</code> in <code>.env.production</code></td><td>generated file on the host, installed as <code>/app/data/ingest-token</code>, mounted read-only into the scheduler</td></tr>
-<tr><td>Visible in <code>docker compose ps</code></td><td>yes</td><td>no</td></tr>
+<tr><th></th><th>Value</th></tr>
+<tr><td>Image</td><td><code>curlimages/curl:8.11.1</code>, pinned by digest</td></tr>
+<tr><td>Runtime</td><td><code>user: "1000:1000"</code>, <code>read_only: true</code>, <code>cap_drop: [ALL]</code>, <code>no-new-privileges</code>, <code>pids_limit: 64</code></td></tr>
+<tr><td>Network</td><td>only <code>ingest-internal</code> (<code>internal: true</code>, isolates schedulers from external egress and the <code>proxy</code> network; internal peers on <code>ingest-internal</code> can reach each other)</td></tr>
+<tr><td>Volumes</td><td>only the token file, read-only at <code>/run/ingest-token</code>; never the data volume</td></tr>
+<tr><td>Token</td><td>host file <code>${INGEST_TOKEN_FILE:-./.ingest-token}</code> (mode 0600, uid 1000) + the same value in <code>/app/data/ingest-token</code> for the app; never an environment variable, so <code>docker inspect</code> does not show it</td></tr>
+<tr><td>Visible in <code>docker compose ps</code></td><td>yes</td></tr>
 </table>
-<div class="callout danger"><strong>The two paths are mutually exclusive.</strong> The script stops if the app already has <code>INGEST_TOKEN</code> (or a Splitwise key override) in its environment, and the app prefers <code>INGEST_TOKEN</code> over the token file, so adding the variable later makes the script's schedulers get 401. Running both would also trigger the same route twice (the second call gets 409). The script's <code>itau</code> scheduler (container <code>budgetspin-gmail-scheduler</code>, a name kept from before the Gmail API path was removed) calls <code>/api/ingest/itau</code>, which reads the mailbox over IMAP. Unifying the paths is <a href="MEJORAS-APP.html#mej-005">MEJ-005</a>.</div>
+<div class="flow" role="img" aria-label="Conceptual token path: the installer sends the token over stdin into a private host file, which is mounted read-only into the sidecar; the sidecar passes it to curl on stdin and the app compares it with its own copy.">
+<div class="flow-row"><div class="node"><strong>install-ingest-token.py</strong><span>stdin only</span></div><div class="arrow">→</div><div class="node"><strong>host file 0600</strong><span>mounted read-only</span></div><div class="arrow">→</div><div class="node"><strong>sidecar</strong><span>printf | curl -K -</span></div><div class="arrow">→</div><div class="node"><strong>app</strong><span>compares with /app/data/ingest-token</span></div></div>
+</div>
+<p style="color:var(--muted); font-size:14px;">Conceptual diagram, not measured data.</p>
+<p>On the Docker host, from the deploy checkout, with the app running:</p>
+<pre><code>python3 scripts/install-ingest-token.py            # once: creates both token files (0600)
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d</code></pre>
+<p>The production Compose file pins top-level <code>name: budget-spin</code>, keeping the app container identity <code>budget-spin-app-1</code> stable regardless of the deploy checkout directory name (overridable in the installer with <code>BUDGETSPIN_APP_CONTAINER</code>). The installer resolves the host path with precedence <code>--token-file</code> &gt; <code>INGEST_TOKEN_FILE</code> process env &gt; <code>INGEST_TOKEN_FILE</code> in <code>.env.production</code> &gt; <code>./.ingest-token</code>; if <code>INGEST_TOKEN_FILE</code> is exported empty/whitespace while <code>.env.production</code> defines a non-empty path, the installer refuses with an ambiguity error instead of silently diverging from Compose's <code>${INGEST_TOKEN_FILE:-./.ingest-token}</code> expansion. It refuses custom paths inside the repository checkout (unless directly at root as <code>.ingest-token</code> or <code>.ingest-token.*</code>) so a token cannot leak into Git or the Docker build context. It serializes concurrent runs with a single app-scoped private exclusive lock (<code>~/.local/share/budgetspin/install-token.lock</code>, mode <code>0700</code> dir / <code>0600</code> file, <code>O_NOFOLLOW</code>, overridable via <code>BUDGETSPIN_INSTALL_LOCK_FILE</code>) so invocations targeting different <code>--token-file</code> paths still serialize against the same app container. It stages the host file in a mode-0600 sibling temp file before touching the app, sends the generated token only over <code>docker exec -i</code> stdin (as the app's unprivileged user), commits the host file atomically with <code>os.replace</code>, and performs a best-effort rollback of <code>/app/data/ingest-token</code> if the host replace fails. If the container <code>docker exec</code> install itself fails or times out, the installer runs a best-effort reconciliation probe (constant-time comparison over stdin) checking whether <code>/app/data/ingest-token</code> now equals the newly generated token: if it does (before host publication), it removes the container token in non-replace mode, restores previous bytes if captured, or emits an explicit <code>WARNING</code> with the exact <code>python3 scripts/install-ingest-token.py --replace</code> re-run command when previous bytes are unknown or the probe fails. It uses only <code>docker inspect</code> and <code>docker exec</code>, never creates containers or networks, and refuses: an existing token without <code>--replace</code>, a token directory writable by group/others, an existing file with group/other permissions, running as a uid other than 1000 or root, and an app with <code>INGEST_TOKEN</code> set. The base <code>up -d</code> (no profile) never needs the token file; a profile started without it fails to start (<code>create_host_path: false</code>) instead of mounting an empty directory.</p>
+<p><strong>Rotate:</strong> <code>python3 scripts/install-ingest-token.py --replace</code>, then <code>docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest --profile splitwise-ingest up -d --force-recreate ingest splitwise-ingest</code>. The bind mount follows the old file's inode, so running sidecars keep the old token (401) until recreated.</p>
+<div class="callout danger"><strong>Migrating from <code>scripts/activate-sync.py</code> (retired, <a href="MEJORAS-APP.html#mej-005">MEJ-005</a>).</strong> Those schedulers ran outside Compose; remove them before starting the profiles, or both would trigger the same routes (the second call gets 409). Then start the profiles as above. The old host token file under the operator's <code>~/.local/share/budgetspin/</code> is no longer used; delete it deliberately (leave <code>install-token.lock</code>, which the installer uses as its app-scoped lock). Also remove any <code>INGEST_TOKEN</code> line from <code>.env.production</code> and recreate the app.</div>
+<pre><code>docker rm -f budgetspin-gmail-scheduler budgetspin-splitwise-scheduler
+docker network disconnect budgetspin-ingest-internal budget-spin-app-1
+docker network rm budgetspin-ingest-internal
+python3 scripts/install-ingest-token.py --replace   # new token for app + host file</code></pre>
 
 <h3>Trigger a run by hand</h3>
-<p>Same curl form as the scheduler: the header goes to curl as config on stdin so the token is never in a process argument. Single quotes keep <code>$INGEST_TOKEN</code> unexpanded on the host; it is read from the scheduler container's environment.</p>
-<pre><code># Compose path (scheduler running)
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest exec ingest \
-  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$INGEST_TOKEN" | curl -K - -fsS -X POST --connect-timeout 10 http://app:3000/api/ingest/itau'
+<p>Same curl form as the scheduler: the token file is read inside the container and reaches curl as config on stdin, never as a process argument. Single quotes keep the command unexpanded on the host.</p>
+<pre><code>docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest exec ingest \
+  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /run/ingest-token)" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/itau'
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest exec splitwise-ingest \
-  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$INGEST_TOKEN" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/splitwise'
-
-# Script path: the token is the mounted file
-docker exec budgetspin-gmail-scheduler \
-  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /run/ingest-token)" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/itau'</code></pre>
+  sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /run/ingest-token)" | curl -K - -fsS -X POST --connect-timeout 10 --max-time 600 http://app:3000/api/ingest/splitwise'</code></pre>
 <p>An Itaú pass answers <code>{"ok":true,"messagesSeen":…,"inserted":…,"skipped":…}</code>; Splitwise answers <code>{"ok":true}</code>.</p>
 
 <h3>Where to see results</h3>
@@ -944,11 +978,12 @@ docker exec budgetspin-gmail-scheduler \
 <tr><td><code>invalid_amount</code></td><td>amount could not be converted</td></tr>
 <tr><td><code>oversized</code></td><td>message over 1 MiB</td></tr>
 <tr><td><code>incomplete</code></td><td>download incomplete or malformed headers</td></tr>
+<tr><td><code>unauthenticated</code></td><td>sender verdict is not <code>pass</code> while <code>ITAU_IMAP_SENDER_AUTH_MODE=enforce</code> (imports on retry once the mode is back to <code>observe</code>)</td></tr>
 </table>
 <div class="callout warn">While anything is retained, the pass is recorded with <code>status = 'error'</code> and <code>Unrecognized notices retained for review.</code>, <strong>but the route still answers 200 <code>{"ok":true}</code></strong>, so the scheduler logs nothing: check <code>ingest_runs</code> or <code>/transactions</code>. Once 1000 items are retained, a pass that needs to retain one more fails. The code has no command to remove an entry by hand.</div>
 
 <h3 id="sender-auth">Sender authentication (observation mode, MEJ-002)</h3>
-<p>Since PR 65 (deployed on 2026-11-11), each imported notice records a verdict in <code>transactions.sender_auth</code> from the <code>Authentication-Results</code> header written by the mailbox provider. <strong>Nothing is blocked and totals do not change</strong>; the verdict is only shown.</p>
+<p>Since PR 65 (deployed on 2026-11-11), each imported notice records a verdict in <code>transactions.sender_auth</code> from the <code>Authentication-Results</code> header written by the mailbox provider. In the default observation mode <strong>nothing is blocked and totals do not change</strong>; the verdict is only shown (opt-in enforcement: see <a href="#sender-auth-enforce">below</a>).</p>
 <div class="flow" role="img" aria-label="Conceptual message header stack, top to bottom: the topmost Authentication-Results header is added by the mailbox provider on receipt and is trusted; Received headers follow; a lower Authentication-Results header may come from the sender and is ignored; then the From header in the bank's domain.">
 <div class="flow-row"><div class="node"><strong>Topmost <code>Authentication-Results</code></strong><span><code>&lt;mailbox-provider-authserv-id&gt;</code>; added on receipt: trusted</span></div></div>
 <div class="flow-row"><div class="node"><strong><code>Received</code> …</strong><span>transport hops</span></div></div>
@@ -984,32 +1019,59 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --for
   node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/budgetspin.sqlite'); console.table(db.prepare('SELECT t.sender_auth, COALESCE(r.decision, t.status) AS status, COUNT(*) AS notices FROM transactions t LEFT JOIN transaction_reviews r ON r.transaction_id = t.id GROUP BY t.sender_auth, status ORDER BY t.sender_auth, status').all()); db.close();"</code></pre>
 <p>If real bank notices come out <code>fail</code> or <code>none</code>, record what the topmost header showed (results only, no addresses) in <a href="MEJORAS-APP.html#mej-002">MEJ-002</a> before deciding on enforcement.</p>
 
+<h4 id="sender-auth-enforce">Enforcement mode (opt-in, <code>ITAU_IMAP_SENDER_AUTH_MODE</code>)</h4>
+<p>Merged into local <code>main</code> (pending CI/server validation and deploy). The default stays observation; enforcement only starts when the variable says so.</p>
+<table>
+<tr><th><code>ITAU_IMAP_SENDER_AUTH_MODE</code></th><th>Effect</th></tr>
+<tr><td>unset, blank or <code>observe</code></td><td>as above: verdict recorded and shown, nothing blocked</td></tr>
+<tr><td><code>enforce</code></td><td>every bank notice (purchase, transfer, bill payment, card payment) whose verdict is not <code>pass</code> is quarantined with reason <code>unauthenticated</code> <strong>before</strong> it is parsed or inserted; <code>pass</code> notices import as usual</td></tr>
+<tr><td>anything else (e.g. <code>enforced</code>)</td><td>the pass fails before fetching any mail, records a failed <code>ingest_runs</code> row, and the route answers 500 <code>Ingest failed.</code> (fail closed, never a silent fallback to <code>observe</code>)</td></tr>
+</table>
+<p>Spaces and case are ignored. Only turn it on after the counts above show real bank notices as <code>pass</code> (otherwise every notice is retained):</p>
+<pre><code># .env.production
+ITAU_IMAP_SENDER_AUTH_MODE=enforce
+
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --force-recreate app</code></pre>
+<div class="callout warn">Retained <code>unauthenticated</code> notices are retried every pass like the rest of the quarantine: they stay retained while the mode is <code>enforce</code>, and import on the next pass after switching back to <code>observe</code> (remove the line or set <code>observe</code>, then recreate the app). Mail that is not a bank notice is still ignored, never quarantined.</div>
+
 <h3>Enable / disable the schedulers</h3>
-<pre><code># Compose path
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
+<pre><code>docker compose --env-file .env.production -f docker-compose.prod.yml --profile ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile splitwise-ingest up -d
 docker compose --env-file .env.production -f docker-compose.prod.yml stop ingest splitwise-ingest
-docker compose --env-file .env.production -f docker-compose.prod.yml rm -f ingest splitwise-ingest
-
-# Script path (on the Docker host)
-python3 scripts/activate-sync.py itau --check         # preflight only, starts nothing
-python3 scripts/activate-sync.py itau                 # starts budgetspin-gmail-scheduler (historical name); first trigger is immediate
-python3 scripts/activate-sync.py splitwise
-docker stop budgetspin-gmail-scheduler budgetspin-splitwise-scheduler
-docker rm budgetspin-gmail-scheduler budgetspin-splitwise-scheduler</code></pre>
-<p>Stopping a scheduler does not revoke the token: the routes still accept it from anything that can reach the app. Remove or rotate the token to fully disable.</p>
+docker compose --env-file .env.production -f docker-compose.prod.yml rm -f ingest splitwise-ingest</code></pre>
+<p>Stopping a scheduler does not revoke the token: the routes still accept it from anything that can reach the app. Rotate the token (<code>--replace</code>) or remove <code>/app/data/ingest-token</code> to fully disable.</p>
 
 <h3>When a run fails</h3>
 <table>
 <tr><th>Trigger answer</th><th>Meaning</th><th>Check</th></tr>
-<tr><td>503 <code>Ingest is not configured.</code></td><td>no usable token in the app</td><td><code>INGEST_TOKEN</code> set and valid (format, not the placeholder); or <code>/app/data/ingest-token</code> exists, is a regular file, mode 0600.</td></tr>
-<tr><td>401 <code>Unauthorized.</code></td><td>scheduler token ≠ app token</td><td>a shell-exported <code>INGEST_TOKEN</code> overriding Compose interpolation; both activation paths mixed.</td></tr>
+<tr><td>503 <code>Ingest is not configured.</code></td><td>no usable token in the app</td><td><code>/app/data/ingest-token</code> exists, is an owner-only regular file (not a symlink, <code>mode &amp; 0o077 === 0</code>, recommended <code>0600</code>), at most 512 bytes, valid format; or a stray <code>INGEST_TOKEN</code> in the app that is invalid.</td></tr>
+<tr><td>401 <code>Unauthorized.</code></td><td>scheduler token ≠ app token</td><td><code>INGEST_TOKEN</code> set in the app (wins over the file); sidecars not recreated after <code>--replace</code>; <code>INGEST_TOKEN_FILE</code> pointing at another file.</td></tr>
 <tr><td>409 <code>Ingest already running.</code></td><td>a pass is still running in that process</td><td>wait; do not run several app replicas.</td></tr>
 <tr><td>500 <code>Ingest failed.</code></td><td>the pass threw</td><td>latest <code>ingest_runs</code> row: <code>IMAP synchronization failed.</code> → credential, connection or provider; also cursor errors and a full quarantine. <strong>No new row</strong> → it failed before the pass: IMAP not configured, or an IMAP credential file that is not private or not valid. The route does not log the exception.</td></tr>
 <tr><td>500 on Splitwise</td><td>sync threw</td><td><code>/splitwise</code> banner (not configured / rejected credential / rate limited / unavailable); key file private; a changed Splitwise account is refused and the existing imports are kept; app log <code>[splitwise-sync] … pass stopped (time-budget)</code> → provider slow or throttled, retried next run with the same window; <code>(page-cap)</code> → more than 20,000 expenses in one window, the cap needs raising. Nothing is saved and the watermark does not move on any failure.</td></tr>
 <tr><td>200 but <code>status = 'error'</code></td><td>items in quarantine</td><td>see <a href="#quarantine">Quarantine</a>.</td></tr>
 <tr><td>200, <code>inserted = 0</code> for days</td><td>possibly a changed bank e-mail format</td><td>no automatic watchdog exists; compare with the mailbox.</td></tr>
 </table>
+<h2 id="observability">Observability And Log Rotation</h2>
+<h3>Container log rotation (Phase 7)</h3>
+<p><code>docker-compose.prod.yml</code> (<code>app</code>, <code>ingest</code>, <code>splitwise-ingest</code>) and <code>docker-compose.monitoring.yml</code> (<code>uptime-kuma</code>) enforce Docker's <code>json-file</code> driver with <code>max-size: "10m"</code> and <code>max-file: "5"</code> (50 MB max per container), keeping logs as bounded operational evidence without risking disk exhaustion.</p>
+<h3>Uptime Kuma (<code>docker-compose.monitoring.yml</code>)</h3>
+<p>Uptime Kuma runs as a <strong>separate</strong> Compose project (<code>-p budgetspin-monitoring</code>) so monitoring stays online across app deploys. It publishes no host port, sits behind Traefik at <code>${UPTIME_KUMA_HOSTNAME:-uptime.ts.local}</code>, sets <code>no-new-privileges:true</code>, and persists monitors and alert channel tokens in the <code>uptime-kuma-data</code> volume (treat that volume as sensitive and back it up).</p>
+<div class="callout warn"><strong>One-time live server setup (pending execution):</strong> resolve and pin the verified Uptime Kuma image digest on the server before first start, then run the failure drill.</div>
+<ol type="1">
+<li>Resolve and pin the digest on the server (never copy an unverified digest):
+<pre class="bash"><code>docker buildx imagetools inspect louislam/uptime-kuma:1.23.16
+# Update docker-compose.monitoring.yml image: to louislam/uptime-kuma:1.23.16@sha256:&lt;verified-digest&gt;</code></pre>
+</li>
+<li>Add <code>100.x.y.z uptime.ts.local</code> (matching <code>UPTIME_KUMA_HOSTNAME</code>) to <code>/etc/hosts</code> on the Mac.</li>
+<li>Start the monitoring stack on the server:
+<pre class="bash"><code>docker compose -p budgetspin-monitoring --env-file .env.production \
+  -f docker-compose.monitoring.yml up -d</code></pre>
+</li>
+<li>In the Uptime Kuma UI, configure an HTTP(S) monitor for BudgetSpin's <code>/login</code> endpoint and attach a free notification channel (Telegram or email).</li>
+<li><strong>Verification drill (pending live):</strong> stop <code>app</code> (<code>docker compose --env-file .env.production -f docker-compose.prod.yml stop app</code>), confirm the alert arrives, then bring <code>app</code> back up.</li>
+</ol>
+<p><em>Future option noted:</em> Loki + Grafana for centralized log retention and querying.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <p>Check production config rendering:</p>
 <div id="cb29" class="sourceCode">
@@ -1020,7 +1082,7 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb29-1"><a href=
 <div id="cb30" class="sourceCode">
 <div class="sourceCode"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb30-1"><a href="#cb30-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose <span class="at">--env-file</span> .env.production <span class="at">-f</span> docker-compose.prod.yml ps</span>
-<span id="cb30-2"><a href="#cb30-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> inspect budgetspin-app-1 <span class="at">--format</span> <span class="st">&#39;{{json .Config.Labels}}&#39;</span></span></code></pre></div>
+<span id="cb30-2"><a href="#cb30-2" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> inspect budget-spin-app-1 <span class="at">--format</span> <span class="st">&#39;{{json .Config.Labels}}&#39;</span></span></code></pre></div>
 </div>
 <p>Check the app directly from the server container namespace:</p>
 <div id="cb31" class="sourceCode">
@@ -1040,12 +1102,72 @@ secret.</li>
 <li>Browser resolves but Traefik returns 404: verify hostname,
 entrypoint, TLS, labels, and Docker network.</li>
 </ul>
+    <section id="database-migrations-and-recovery"><h2 id="database-migrations-and-recovery-heading">Database migrations and recovery</h2>
+      <p>Schema changes are applied by <code>src/db/migrator.ts</code> (bundled into <code>/app/migrate.mjs</code> with zero external <code>.sql</code> files) and recorded in <code>schema_migrations(name, applied_at, checksum)</code>. Each <code>checksum</code> is the SHA-256 digest of the migration’s declared canonical descriptor (<code>migration.source</code> — its SQL or serialized declarative step list); it catches accidental edits to an applied migration’s declared source or ledger tampering, while full code/bundle integrity rests on the immutable container image. Legacy rows written before checksums existed (such as <code>payment_method_backfill</code>) keep <code>checksum = NULL</code> and are not re-verified or re-run.</p>
+      <p>Inspect the applied schema ledger on the server (read-only):</p>
+      <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app \
+  node --input-type=module -e &quot;import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/budgetspin.sqlite', { readOnly: true }); console.table(db.prepare('SELECT name, applied_at, checksum FROM schema_migrations ORDER BY applied_at, rowid').all()); db.close();&quot;</code></pre></div>
+      <p>Run migrations explicitly (for example on a rehearsal copy before upgrading production):</p>
+      <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app node /app/migrate.mjs</code></pre></div>
+      <p>Failure modes and recovery:</p>
+      <ul>
+        <li><strong><code>MigrationChecksumError</code> (startup fails closed):</strong> an already-applied migration’s declared <code>source</code> in the image does not match the <code>checksum</code> stored in <code>schema_migrations</code>. <strong>Never</strong> overwrite the stored checksum in SQLite to silence the error. Instead:
+          <ol>
+            <li>Confirm which image SHA/commit is deployed and inspect <code>schema_migrations</code> with the read-only query above.</li>
+            <li>If a released migration’s <code>source</code> was edited by mistake in a new build, revert that edit and ship the intended change as a new numbered migration instead.</li>
+            <li>If the database ledger itself was altered unexpectedly, stop the app, preserve a forensic copy of the current SQLite file, and restore the latest verified pre-deploy backup.</li>
+          </ol>
+        </li>
+        <li><strong>Interrupted resumable migration (e.g., <code>payment_method_backfill</code>, <a href="BITACORA-OBSTACULOS.html#obs-012">OBS-012</a>):</strong> non-transactional migrations process bounded chunks (500 rows) and record their <code>schema_migrations</code> marker only after all remaining rows are processed. If the container stops mid-pass, no corrupt partial transaction is left behind; re-running <code>node /app/migrate.mjs</code> (or restarting the container) safely resumes the remaining rows until the marker is recorded.</li>
+        <li><strong>Failed transactional migration:</strong> every transactional migration executes inside <code>BEGIN IMMEDIATE … COMMIT</code> and rolls back completely on error, leaving <code>schema_migrations</code> unchanged. Take a backup before retrying or rolling back the image.</li>
+        <li><strong>Image rollback with newer ledger rows:</strong> <code>schema_migrations</code> rows whose names are unknown to an older image build are preserved and ignored so rolling back to a previous compatible image does not fail on unknown future markers.</li>
+      </ul>
+    </section>
     <section id="visa-statement-summaries"><h2>Visa statement summaries</h2>
       <p>The Itaú IMAP pass also scans Visa statement emails using a <strong>separate</strong> mailbox cursor and quarantine, so enabling it does not rewind or replace the purchase cursor. A fresh cursor starts at UID 1; up to five statement attachments are processed per window, with a bounded number per pass, and later windows resume from the saved checkpoint. Only INBOX is scanned; archived or deleted messages cannot be recovered. Candidates that are missing, oversized, unreadable, ambiguous or inconsistent with the supported template are retained by UID and retried. The Bills page displays a separate statement-sync warning if a pass fails or items remain retained.</p>
       <p>The email is limited to 8 MiB and its single PDF attachment to 4 MiB. The PDF worker accepts at most 12 pages and 40,000 text items, has a 128 MiB V8 old-generation limit, 1.5 GiB virtual address limit, CPU limit and 10-second time limit, receives no provider credentials or other parent variables, and has no filesystem write access. A Linux seccomp filter blocks network socket and io_uring creation; Node's permission model limits file reads to the worker and PDF.js package. PDF.js is pinned to 6.5.438, newer than the fixes in Mozilla advisories <a href="https://github.com/mozilla/pdf.js/security/advisories/GHSA-wgrm-67xf-hhpq">GHSA-wgrm-67xf-hhpq</a> and <a href="https://github.com/mozilla/pdf.js/security/advisories/GHSA-hq66-cqwq-w95j">GHSA-hq66-cqwq-w95j</a>. The process is defense in depth, not a claim of a perfect sandbox.</p>
       <p>Only the message ID, issue date, current due date and printed totals in UYU and USD are retained. The issue month is a statement reference, not an inferred closing range. The current due date is checked against its repeated occurrence and the following due date. These are printed figures, not an independently reconstructed ledger: a naive previous-balance-plus-lines check did not reconcile all tested real samples, so no arithmetic reconciliation is claimed. Identical summaries are grouped in the view; the database uses Message-ID for idempotence. PDFs, attachment names, body text and individual statement lines are not saved. Nothing imported from the statement creates expenses, payments or balances.</p>
     </section>
-  </main>
+  <section id="payment-profiles"><h2 id="payment-profiles-heading">Payment profiles</h2>
+    <p>Use <code>/bills</code> to recognize recipients, review matching movements and assign a payment to a specific bill month. Recognition alone does not settle a bill or change accounting totals (<strong>1. Recognize</strong> → <strong>2. Review</strong> → <strong>3. Allocate</strong>).</p>
+    <h3>Migration and rehearsal</h3>
+    <p>Migration <code>0004_payment_profiles</code> adds <code>payment_profiles</code> and <code>bill_payment_links</code>. Before migrating production, take a consistent SQLite backup (<code>VACUUM INTO</code>, never a raw file copy with an active WAL) and rehearse on a private copy outside the public repository:</p>
+    <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash"># On the server, inside the source/toolchain environment.
+# DATABASE_PATH must point to the rehearsal copy first.
+export DATABASE_PATH=&lt;private-database-path&gt;
+npm run db:migrate
+npm run typecheck
+npm run lint
+npm test
+npm run build</code></pre></div>
+    <p>This feature adds no service, worker or scheduled job, and does not automatically import a private draft or reactivate archived bills.</p>
+    <h3>Import reviewed profiles once</h3>
+    <p>A private operator-reviewed JSON draft contains a <code>profiles</code> array where each entry has <code>service</code>, <code>billId</code>, <code>currency</code>, and either <code>last4</code> plus <code>banks</code> or exact <code>descriptions</code> (plus <code>uncertainPurpose: true</code> for provisional entries). Bill IDs must belong to the local account. Rehearse on a private copy first:</p>
+    <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">DATABASE_PATH=&lt;private-database-path&gt; node --import tsx \
+  scripts/import-payment-profiles.ts &lt;private-reviewed-draft.json&gt;</code></pre></div>
+    <p>The command runs in the source/toolchain environment (not the stripped production image) inside one transaction, checking bill ownership, currency, rule shape and own-account destinations. Invalid entries roll back the entire batch. A <code>schema_migrations</code> marker (<code>payment_profiles_reviewed_import_v1</code>) makes retries no-ops without overwriting later edits. The draft is not read by the app at runtime. Import collision rule: a pre-existing bill/profile name is reused only when its status and normalized rules agree with the reviewed draft; differing rules or statuses fail the complete transaction without marking success.</p>
+    <h3>Operate from <code>/bills</code></h3>
+    <table>
+      <thead><tr><th>Task</th><th>Expected result</th></tr></thead>
+      <tbody>
+        <tr><td>Add or edit a profile</td><td>Choose a bill, status and up to eight alternative rules. Transfers require an explicit bank alias, currency and destination digits. Merchant rules use exact text and an empty bank.</td></tr>
+        <tr><td>Confirm a match</td><td>Expand matching payments, choose the bill month and link. An existing manual paid timestamp is preserved. Bank review status and accounting totals do not change.</td></tr>
+        <tr><td>Deactivate or restore</td><td>The profile stops recognizing payments while inactive. Historical links remain. Reactivation is available in the inactive list.</td></tr>
+        <tr><td>Correct an allocation</td><td>Unlink first. The paid checkbox remains until explicitly unchecked; unchecking removes the payment link too.</td></tr>
+        <tr><td>Review an archived bill</td><td>Its profile remains editable and visible. Creating or importing a profile does not reactivate the bill.</td></tr>
+      </tbody>
+    </table>
+    <h3>Diagnose, verify and roll back</h3>
+    <ul>
+      <li>Provisional, own-account, discarded, refunded, incoming and zero-amount movements cannot settle a bill.</li>
+      <li>A payment matching active profiles for multiple bills is ambiguous; the app refuses allocation, including overlaps with provisional profiles.</li>
+      <li>A transaction can support at most one bill/month and a bill/month has at most one link (split payments and automatic installments are outside this version).</li>
+      <li>A previously linked transaction discarded later shows a review warning. Profile edits preserve historical allocations.</li>
+      <li><strong>Acceptance check:</strong> edit a synthetic profile, confirm a match, link to a month, verify reuse is rejected, unlink and uncheck, confirm totals are unchanged, and confirm unauthenticated mutations redirect to <code>/login</code> without writes.</li>
+      <li><strong>Rollback:</strong> the added tables do not replace existing columns; preserve them when rolling back to a compatible image rather than dropping tables or clearing migration markers.</li>
+    </ul>
+  </section>
+</main>
   <footer>BudgetSpin operational documentation. Keep this HTML updated with infrastructure and repeatable procedures.</footer>
   <script>
     const main = document.querySelector("main");

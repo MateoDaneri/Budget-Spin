@@ -1,7 +1,10 @@
-// Sender authentication verdict for bank notices (MEJ-002, observation mode).
+// Sender authentication verdict for bank notices (MEJ-002).
 //
 // Scope: pure functions, no I/O. The verdict is recorded per imported notice and
-// shown in /transactions; nothing is blocked or excluded from totals because of it.
+// shown in /transactions. In the default "observe" mode nothing is blocked or
+// excluded from totals because of it; the opt-in "enforce" mode
+// (ITAU_IMAP_SENDER_AUTH_MODE=enforce) quarantines every candidate notice whose
+// verdict is not "pass" (see src/ingest/ingest-itau.ts).
 //
 // Trust model (RFC 8601): only the Authentication-Results header written by the
 // receiving mailbox provider is meaningful. It is identified by its authserv-id
@@ -12,6 +15,27 @@
 
 export const SENDER_AUTH_VERDICTS = ["pass", "fail", "none"] as const;
 export type SenderAuthVerdict = (typeof SENDER_AUTH_VERDICTS)[number];
+
+/**
+ * What the ingest does with the verdict:
+ * - observe: record and show it only (default; never blocks a notice);
+ * - enforce: quarantine candidate notices whose verdict is not "pass".
+ */
+export const SENDER_AUTH_MODES = ["observe", "enforce"] as const;
+export type SenderAuthMode = (typeof SENDER_AUTH_MODES)[number];
+
+/**
+ * The mode from ITAU_IMAP_SENDER_AUTH_MODE (trimmed, case-insensitive). Unset or
+ * blank is "observe", so existing deployments keep importing exactly as before.
+ * Any other value throws: a typo such as "enforced" must stop the run, not
+ * silently fall back to the weaker mode.
+ */
+export function readSenderAuthMode(env: NodeJS.ProcessEnv = process.env): SenderAuthMode {
+  const value = env.ITAU_IMAP_SENDER_AUTH_MODE?.trim().toLowerCase();
+  if (!value) return "observe";
+  if ((SENDER_AUTH_MODES as readonly string[]).includes(value)) return value as SenderAuthMode;
+  throw new Error("Invalid ITAU_IMAP_SENDER_AUTH_MODE. Use \"observe\" or \"enforce\".");
+}
 
 /** Longest Authentication-Results value that is parsed; longer instances count as unreadable. */
 export const MAX_AUTH_RESULTS_LENGTH = 8 * 1024;

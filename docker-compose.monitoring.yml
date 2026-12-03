@@ -1,0 +1,49 @@
+# Phase 7 — Uptime Kuma (OSS) behind Traefik.
+#
+# Separate compose project so monitoring outlives app deploys:
+#   docker compose -p budgetspin-monitoring --env-file .env.production \
+#     -f docker-compose.monitoring.yml up -d
+#
+# Supply chain: the tag below is a readable starting point, not an integrity
+# guarantee (tags are mutable). On the server, resolve and pin the digest
+# before first start, e.g.:
+#   docker buildx imagetools inspect louislam/uptime-kuma:1.23.16
+# then use `image: louislam/uptime-kuma:1.23.16@sha256:<digest-you-verified>`.
+# Never copy a digest from anywhere you did not verify yourself.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:1.23.16
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - uptime-kuma-data:/app/data
+    networks:
+      - proxy
+    # No host port published: reachable only through Traefik, like the app.
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_DOCKER_NETWORK:-proxy}
+      - traefik.http.routers.uptime-kuma.rule=Host(`${UPTIME_KUMA_HOSTNAME:-uptime.ts.local}`)
+      - traefik.http.routers.uptime-kuma.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.uptime-kuma.tls=${TRAEFIK_TLS:-true}
+      - traefik.http.services.uptime-kuma.loadbalancer.server.port=3001
+
+volumes:
+  # Monitors, alert channels (tokens!) and history live here: back it up and
+  # treat it as sensitive.
+  uptime-kuma-data:
+    name: uptime-kuma-data
+
+networks:
+  proxy:
+    external: true
+    name: ${TRAEFIK_DOCKER_NETWORK:-proxy}
