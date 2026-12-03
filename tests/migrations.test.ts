@@ -1,4 +1,3 @@
-/* eslint-disable security/detect-non-literal-fs-filename -- Test-only temporary SQLite files in os.tmpdir(). */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
