@@ -38,8 +38,10 @@ the server Tailscale IP → Traefik on the server → Docker router
 `Host(budget-spin.ts.local)` → app container on Docker network `proxy`.
 
 Defaults encoded in `docker-compose.prod.yml` (override in `.env.production` on
-the server): Traefik network `proxy`, entrypoint `websecure`, TLS enabled,
-hostname `budget-spin.ts.local`, no host port published.
+the server): pinned Compose project `name: budget-spin` (container
+`budget-spin-app-1` regardless of checkout directory), Traefik network `proxy`,
+entrypoint `websecure`, TLS enabled, hostname `budget-spin.ts.local`, no host
+port published.
 
 ## Production first setup
 Production runs the immutable image built and scanned by CI (`ghcr.io/mateodaneri/budget-spin:sha-<short>`). The server never builds images.
@@ -82,13 +84,13 @@ curl -k -I https://budget-spin.ts.local/login    # or http:// if TRAEFIK_TLS=fal
 4. The `deploy` job (`permissions: contents: read`, `environment: production`, `concurrency: deploy-production` with `cancel-in-progress: false`, zero third-party actions) connects over native `openssh-client` with `StrictHostKeyChecking=yes` + pinned `DEPLOY_KNOWN_HOSTS` and passes only `sha-<7hex>` to the server's forced command `/opt/budgetspin/deploy.sh`.
 
 ### Server-side deploy sequence (`scripts/server-deploy.sh`)
-Every deploy — CI or break-glass — runs the exact same script (`/opt/budgetspin/deploy.sh`):
-1. **Validate input:** allowlist `^sha-[0-9a-f]{7,40}$` (rejects any other string before touching Docker, never echoing untrusted input). `--no-pull` is allowed **only** in local mode (`SSH_ORIGINAL_COMMAND` unset) and rejected in SSH forced-command mode.
+Every deploy — CI or break-glass — runs the exact same script (`/opt/budgetspin/deploy.sh`), passing `--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"` (matching top-level `name: budget-spin` in `docker-compose.prod.yml` so any checkout path targets the same `budget-spin-app-1` container and never spawns a duplicate against `budgetspin-prod-data`) and exporting `BUDGETSPIN_IMAGE` + `BUDGETSPIN_TAG`:
+1. **Validate input:** allowlist `^sha-[0-9a-f]{7,40}$` (rejects any other string before touching Docker, never echoing untrusted input), plus validation of `BUDGETSPIN_COMPOSE_PROJECT` and `BUDGETSPIN_IMAGE`. `--no-pull` is allowed **only** in local mode (`SSH_ORIGINAL_COMMAND` unset) and rejected in SSH forced-command mode.
 2. **Lock:** creates `/opt/budgetspin/.deploy.lock` so CI and human break-glass cannot overlap.
-3. **Pre-deploy SQLite backup (Phase 6):** runs `VACUUM INTO` via `node:sqlite` (through the running container, or a one-shot container with `traefik.enable=false` if stopped) into `/app/data/backups/budgetspin-predeploy-<UTC>-<tag>.sqlite` (mode `0600`, dir `0700`), verifies `PRAGMA integrity_check`, removes any partial file on error, and prunes older pre-deploy files keeping the newest `${BUDGETSPIN_BACKUP_KEEP:-10}`. Skips cleanly on a first-ever deploy with no database yet.
-4. **Pull (Phase 4):** `docker compose --env-file .env.production -f docker-compose.prod.yml pull --quiet app` (skipped with local `--no-pull`, which instead verifies `docker image inspect` locally).
-5. **Explicit one-shot migration (Phase 6):** `docker compose ... run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs`. If migration fails, the deploy aborts before `up -d` so the old container keeps running; the backup from step 3 is the restore point.
-6. **Start & verify:** `up -d --remove-orphans app` → bounded Docker healthcheck wait (`BUDGETSPIN_HEALTH_RETRIES`, default `36` × `5s`) → verify running container's `.Config.Image` matches the requested tag → internal `GET http://127.0.0.1:3000/login` smoke check (`200`) → append timestamped result to `/opt/budgetspin/deploy-history.log`.
+3. **Pre-deploy SQLite backup (Phase 6):** runs `VACUUM INTO` via `node:sqlite` (through the running container, or a one-shot container with `traefik.enable=false` and `--pull never` in `--no-pull` mode if stopped) into a unique per-invocation temp file `/app/data/backups/.budgetspin-predeploy-<UTC>-<pid>-<rand>.tmp.sqlite`, sets mode `0600` (dir `0700`), verifies `PRAGMA integrity_check`, and publishes atomically without overwriting (`linkSync`) to `/app/data/backups/budgetspin-predeploy-<UTC>-<tag>-<rand>.sqlite`. On any error, cleanup removes **only** this invocation's temp file and never touches pre-existing backups; on success, older pre-deploy files are pruned keeping the newest `${BUDGETSPIN_BACKUP_KEEP:-10}`. Skips cleanly on a first-ever deploy with no database yet.
+4. **Pull & resolve immutable image ID (Phase 4):** `docker compose --project-name budget-spin --env-file .env.production -f docker-compose.prod.yml pull --quiet app`, then resolves the exact immutable `sha256:...` image ID via `docker image inspect --format '{{.Id}}' "$IMAGE:$TAG"`. In local `--no-pull` mode, the local image and its `sha256:...` ID are verified up front before backup, pull is skipped, and `--pull never` is passed to both `compose run` and `compose up` so Docker never contacts GHCR.
+5. **Explicit one-shot migration (Phase 6):** `docker compose ... run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs` (with `--pull never` in `--no-pull` mode). Removing `node migrate.mjs &&` from `command:` stops startup-time migration so `deploy.sh` runs `backup → migrate.mjs → up -d` explicitly. If migration fails, the deploy aborts before `up -d` so the old container keeps running; the backup from step 3 is the restore point. *(Note: request-path helpers in `src/db/repository.ts` still call idempotent `migrate()` as an in-app safeguard, so starting the container directly without `deploy.sh` can still trigger schema updates on first request; fully separating app runtime from DDL is a future multi-replica concern.)*
+6. **Start & verify:** `up -d --remove-orphans app` (with `--pull never` in `--no-pull` mode) → bounded Docker healthcheck wait (`BUDGETSPIN_HEALTH_RETRIES`, default `36` × `5s`) → verify running container's immutable `.Image` ID equals the resolved `sha256:...` ID (and `.Config.Image` matches the requested ref) → internal `GET http://127.0.0.1:3000/login` smoke check (`200`) → append timestamped result to `/opt/budgetspin/deploy-history.log`.
 
 | Exit code | Step failed | Operator action |
 |---|---|---|
@@ -209,7 +211,7 @@ project name from the directory; renaming to `BudgetSpin-Dev` created
 ## Production backup / restore
 
 ### Automatic pre-deploy backups (Phase 6)
-Before every deploy, `/opt/budgetspin/deploy.sh` runs SQLite `VACUUM INTO` via `node:sqlite`, writes `/app/data/backups/budgetspin-predeploy-<UTC>-<tag>.sqlite` inside `budgetspin-prod-data` (mode `0600`, dir `0700`), verifies `PRAGMA integrity_check`, and keeps the newest `${BUDGETSPIN_BACKUP_KEEP:-10}` files. If backup fails when an existing DB is present, the deploy aborts before `pull` and `migrate`.
+Before every deploy, `/opt/budgetspin/deploy.sh` runs SQLite `VACUUM INTO` via `node:sqlite` into a unique per-invocation temp file inside `/app/data/backups/`, sets mode `0600` (dir `0700`), verifies `PRAGMA integrity_check`, and publishes atomically without overwriting (`linkSync`) to `/app/data/backups/budgetspin-predeploy-<UTC>-<tag>-<rand>.sqlite` inside `budgetspin-prod-data`, keeping the newest `${BUDGETSPIN_BACKUP_KEEP:-10}` files. If backup fails when an existing DB is present, only the temp staging file is cleaned up (pre-existing backups are never deleted or modified) and the deploy aborts before `pull` and `migrate`.
 
 > Volume-local backups protect against failed migrations or app bugs, **not** host disk loss. Copy snapshots off-host separately for disaster recovery.
 
@@ -217,7 +219,7 @@ List and copy out a pre-deploy backup:
 ```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml exec -T app ls -la /app/data/backups
 docker compose --env-file .env.production -f docker-compose.prod.yml cp \
-  "app:/app/data/backups/budgetspin-predeploy-<UTC>-<tag>.sqlite" ./restore.sqlite
+  "app:/app/data/backups/budgetspin-predeploy-<UTC>-<tag>-<rand>.sqlite" ./restore.sqlite
 ```
 
 ### Ad-hoc manual backup and restore
@@ -612,7 +614,7 @@ Uptime Kuma runs as a **separate** Compose project (`-p budgetspin-monitoring`) 
 ## Troubleshooting
 ```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml config   # rendered config
-docker inspect budgetspin-app-1 --format '{{json .Config.Labels}}'            # Traefik labels
+docker inspect budget-spin-app-1 --format '{{json .Config.Labels}}'           # Traefik labels
 # hit the app from inside the container namespace:
 docker compose --env-file .env.production -f docker-compose.prod.yml exec app \
   node -e "fetch('http://127.0.0.1:3000/login').then(r => { console.log(r.status); process.exit(r.status < 500 ? 0 : 1); }).catch(e => { console.error(e); process.exit(1); })"

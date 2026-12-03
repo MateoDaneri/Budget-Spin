@@ -1,3 +1,9 @@
+# Explicit Compose project name so container/network identity stays
+# `budget-spin` (e.g. `budget-spin-app-1`) regardless of checkout directory
+# (e.g. /opt/budgetspin vs a renamed clone), avoiding duplicate containers
+# against the shared `budgetspin-prod-data` volume.
+name: budget-spin
+
 # Log rotation for every service: logs are evidence, but unbounded json-file
 # logs fill the disk. 5 x 10 MB per container, deliberate retention (Phase 7).
 x-logging: &default-logging
@@ -9,9 +15,10 @@ x-logging: &default-logging
 services:
   app:
     # Build once in CI, deploy the same artifact (Phase 4). The server never
-    # builds: scripts/server-deploy.sh exports BUDGETSPIN_TAG=sha-<hex>.
-    # `latest` is only a fallback for ad-hoc commands; deploys always pin a tag.
-    image: ghcr.io/mateodaneri/budget-spin:${BUDGETSPIN_TAG:-latest}
+    # builds: scripts/server-deploy.sh exports BUDGETSPIN_IMAGE and
+    # BUDGETSPIN_TAG=sha-<hex>. `latest` is only a fallback for ad-hoc
+    # commands; deploys always pin a tag.
+    image: ${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}:${BUDGETSPIN_TAG:-latest}
     restart: unless-stopped
     logging: *default-logging
     init: true
@@ -21,8 +28,12 @@ services:
     environment:
       DATABASE_PATH: /app/data/budgetspin.sqlite
       NODE_ENV: production
-    # Migrations are NOT run here: the deploy script runs them as an explicit
-    # one-shot step before `up -d` (Phase 6), so a restart never migrates.
+    # Startup-time migration (`node migrate.mjs &&`) is removed here so the
+    # deploy script runs `backup -> migrate.mjs -> up -d` explicitly (Phase 6).
+    # Note: request-path helpers in `src/db/repository.ts` still call idempotent
+    # `migrate()` as an in-app safeguard, so direct container startup without
+    # `deploy.sh` can still trigger schema updates on first request; fully
+    # separating app runtime from DDL is a future multi-replica concern.
     command: >
       sh -c 'if [ -z "$$BUDGETSPIN_AUTH_SECRET" ]; then
       echo "BUDGETSPIN_AUTH_SECRET is required" >&2;

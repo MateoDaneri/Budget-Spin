@@ -119,14 +119,22 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
 - **Implemented in repo (verified locally):**
   - `scripts/server-deploy.sh` (installed on server as root-owned `0755`
     `/opt/budgetspin/deploy.sh`): strict `^sha-[0-9a-f]{7,40}$` allowlist on
-    `$SSH_ORIGINAL_COMMAND` / `$1`, lockfile serialization, backup → pull →
-    migrate → `up -d --remove-orphans app` → bounded healthcheck → running
-    image verification → internal `GET /login` smoke check, distinct exit codes
-    (`2`–`9`), `deploy-history.log`. `--no-pull` is local-only (rejected in SSH
-    forced-command mode).
-  - `docker-compose.prod.yml`: switched `app` from `build: .` to
-    `image: ghcr.io/mateodaneri/budget-spin:${BUDGETSPIN_TAG:-latest}` (server
-    never builds).
+    `$SSH_ORIGINAL_COMMAND` / `$1`, lockfile serialization, explicit
+    `--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"` on every
+    `docker compose` call, unified `BUDGETSPIN_IMAGE` + `BUDGETSPIN_TAG`
+    exports, backup → pull + immutable `sha256:...` image ID resolution
+    (`docker image inspect --format '{{.Id}}'`) → migrate →
+    `up -d --remove-orphans app` → bounded healthcheck → running container
+    `.Image` ID + `.Config.Image` verification → internal `GET /login` smoke
+    check, distinct exit codes (`2`–`9`), `deploy-history.log`. `--no-pull` is
+    local-only (rejected in SSH forced-command mode) and passes `--pull never`
+    to both `compose run` and `compose up` so Docker never contacts GHCR.
+  - `docker-compose.prod.yml`: pinned top-level `name: budget-spin` (matching
+    `budget-spin-app-1` regardless of checkout directory so duplicate
+    containers cannot spawn against `budgetspin-prod-data`) and switched `app`
+    from `build: .` to
+    `image: ${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}:${BUDGETSPIN_TAG:-latest}`
+    (server never builds).
   - `.github/workflows/deploy.yml`: `workflow_run` on successful `CI` push to
     `main` in this repo, gated by `vars.BUDGETSPIN_CD_ENABLED == 'true'`,
     `permissions: contents: read`, `environment: production`,
@@ -185,18 +193,30 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
 
 - **Implemented in repo (verified locally):**
   - `docker-compose.prod.yml`: removed `node migrate.mjs &&` from `app`
-    `command:` while keeping the `BUDGETSPIN_AUTH_SECRET` guard (`exec node server.js`).
+    `command:` while keeping the `BUDGETSPIN_AUTH_SECRET` guard
+    (`exec node server.js`), stopping startup-time migration so `deploy.sh`
+    runs `backup → migrate.mjs → up -d` explicitly. *(Note: request-path
+    helpers in `src/db/repository.ts` still call idempotent `migrate()` as an
+    in-app safeguard, so direct container startup without `deploy.sh` can still
+    trigger schema updates on first request; fully separating app runtime from
+    DDL is a future multi-replica concern.)*
   - `scripts/server-deploy.sh`: pre-deploy SQLite `VACUUM INTO` backup via
-    `node:sqlite` into `/app/data/backups/budgetspin-predeploy-<UTC>-<tag>.sqlite`
-    (mode `0600`, dir `0700`, `PRAGMA integrity_check`, atomic cleanup on error,
+    `node:sqlite` staged to a unique per-invocation temp file inside
+    `/app/data/backups/` (`.budgetspin-predeploy-<UTC>-<pid>-<rand>.tmp.sqlite`),
+    set to mode `0600` (dir `0700`), verified with `PRAGMA integrity_check`,
+    and published atomically via non-overwriting hard-link (`linkSync`) to
+    `budgetspin-predeploy-<UTC>-<tag>-<rand>.sqlite` (on error, cleanup removes
+    only this invocation's temp file and never touches pre-existing backups;
     prunes oldest beyond `${BUDGETSPIN_BACKUP_KEEP:-10}`, handles first-ever
     empty DB cleanly) → pull → explicit one-shot
     `docker compose ... run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs`
-    → only then `up -d`. Aborts before `pull` if backup fails and before `up -d`
-    if migration fails.
+    (with `--pull never` in `--no-pull` mode) → only then `up -d`. Aborts
+    before `pull` if backup fails and before `up -d` if migration fails.
   - `tests/operational/test_server_deploy.py`: real `node:sqlite` backup tests
-    (mode `0600`, SQLite header, retention pruning, empty DB skip, abort &
-    cleanup on corrupt DB) + abort-before-`up` migration test.
+    (mode `0600`, SQLite header, retention pruning, same-second collision
+    safety on both failure and success, empty DB skip, abort & temp cleanup on
+    corrupt DB) + `--project-name`, `--pull never`, immutable `.Image` ID
+    verification, and abort-before-`up` migration tests.
   - `RUNBOOK.md` / `RUNBOOK.html`: automatic pre-deploy backup restore steps
     and expand/contract migration guidance.
 - **Pending live on server:**

@@ -16,9 +16,11 @@
 #              an image already present locally (GitHub/GHCR down). It is
 #              rejected in SSH mode so the CI key cannot use it.
 #
-# Steps: validate tag -> lock -> SQLite backup (VACUUM INTO, retention N) ->
-#        pull -> one-shot migration -> up -d -> wait healthy -> verify image ->
-#        smoke GET /login. Any failure aborts with a distinct exit code.
+# Steps: validate tag -> lock -> SQLite backup (VACUUM INTO via unique temp
+#        file + integrity check + atomic non-overwriting publish, retention N) ->
+#        pull & resolve immutable image ID -> one-shot migration -> up -d ->
+#        wait healthy -> verify running image ID -> smoke GET /login.
+#        Any failure aborts with a distinct exit code.
 #
 # Exit codes: 2 usage/tag/config · 3 backup · 4 pull/image · 5 migration ·
 #             6 up/image mismatch · 7 health · 8 smoke · 9 lock busy
@@ -32,6 +34,7 @@ LC_ALL=C
 export LC_ALL
 
 DIR="${BUDGETSPIN_DIR:-/opt/budgetspin}"
+COMPOSE_PROJECT="${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"
 IMAGE="${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}"
 KEEP="${BUDGETSPIN_BACKUP_KEEP:-10}"
 RETRIES="${BUDGETSPIN_HEALTH_RETRIES:-36}"
@@ -67,6 +70,18 @@ valid_tag() {
   [ "${#hex}" -ge 7 ] && [ "${#hex}" -le 40 ]
 }
 
+valid_image_id() {
+  case $1 in sha256:*) ;; *) return 1 ;; esac
+  hex=${1#sha256:}
+  case $hex in '' | *[!0-9a-f]*) return 1 ;; esac
+  [ "${#hex}" -eq 64 ]
+}
+
+valid_project() {
+  case $1 in [a-z0-9]*) ;; *) return 1 ;; esac
+  case $1 in *[!a-z0-9_-]*) return 1 ;; esac
+}
+
 positive_int() {
   case $1 in '' | *[!0-9]*) return 1 ;; esac
   [ "$1" -ge 1 ]
@@ -93,6 +108,8 @@ fi
 
 # Never echo the rejected value: it is attacker-controlled input.
 valid_tag "$TAG" || { TAG=rejected; fail 2 "rejected tag (expected sha-<7..40 lowercase hex>)"; }
+valid_project "$COMPOSE_PROJECT" || fail 2 "BUDGETSPIN_COMPOSE_PROJECT must match ^[a-z0-9][a-z0-9_-]*$"
+case $IMAGE in '' | -* | *[!A-Za-z0-9._:/-]*) fail 2 "BUDGETSPIN_IMAGE has unsupported characters" ;; esac
 positive_int "$KEEP" || fail 2 "BUDGETSPIN_BACKUP_KEEP must be a positive integer"
 positive_int "$RETRIES" || fail 2 "BUDGETSPIN_HEALTH_RETRIES must be a positive integer"
 case $INTERVAL in '' | *[!0-9]*) fail 2 "BUDGETSPIN_HEALTH_INTERVAL must be a non-negative integer" ;; esac
@@ -109,28 +126,52 @@ trap 'exit 130' HUP INT TERM
 HISTORY="$DIR/deploy-history.log"
 
 # Shell env wins over --env-file, so this pins the image for every compose call.
+BUDGETSPIN_IMAGE=$IMAGE
 BUDGETSPIN_TAG=$TAG
-export BUDGETSPIN_TAG
-# Same relative paths as before: keeps the compose project name (derived from
-# the directory) identical, so `up` replaces the existing container.
-compose() { docker compose --env-file .env.production -f docker-compose.prod.yml "$@"; }
+export BUDGETSPIN_IMAGE BUDGETSPIN_TAG
+IMAGE_REF="$IMAGE:$TAG"
+# Explicit --project-name matches top-level `name: budget-spin` in
+# docker-compose.prod.yml so any checkout directory targets the exact same
+# Compose project (`budget-spin-app-1`) and never spawns duplicate containers
+# against `budgetspin-prod-data`.
+compose() {
+  docker compose --project-name "$COMPOSE_PROJECT" --env-file .env.production -f docker-compose.prod.yml "$@"
+}
+compose_run() {
+  if [ "$NO_PULL" -eq 1 ]; then
+    compose run --rm --no-deps --pull never -T --label traefik.enable=false "$@"
+  else
+    compose run --rm --no-deps -T --label traefik.enable=false "$@"
+  fi
+}
+compose_up() {
+  if [ "$NO_PULL" -eq 1 ]; then
+    compose up -d --pull never --remove-orphans "$@"
+  else
+    compose up -d --remove-orphans "$@"
+  fi
+}
 
 log "tag=$TAG mode=$([ -n "${SSH_ORIGINAL_COMMAND+x}" ] && echo ssh || echo local) pull=$([ "$NO_PULL" -eq 1 ] && echo no || echo yes)"
 
+EXPECTED_IMAGE_ID=""
 if [ "$NO_PULL" -eq 1 ]; then
   STEP=image-check
-  docker image inspect "$IMAGE:$TAG" >/dev/null 2>&1 \
-    || fail 4 "--no-pull: image $IMAGE:$TAG is not present locally"
+  EXPECTED_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE_REF" 2>/dev/null || true)
+  valid_image_id "$EXPECTED_IMAGE_ID" \
+    || fail 4 "--no-pull: image $IMAGE_REF is not present locally"
 fi
 
 # ── 3. Pre-deploy backup (Phase 6) ────────────────────────────────────────
-# VACUUM INTO produces a consistent, compacted copy even while the app is
-# serving (it reads inside a transaction). The copy stays in the data volume
-# under backups/ (0600, dir 0700); copying it off-host is a separate task.
+# VACUUM INTO stages to a unique per-invocation temp file inside backups/,
+# sets mode 0600, verifies PRAGMA integrity_check, and publishes atomically
+# via linkSync (fail-if-exists) to a unique filename so an existing backup can
+# never be overwritten or deleted on error. Copying off-host is a separate task.
 STEP=backup
 BACKUP_JS='
+import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 const dataDir = process.env.BUDGETSPIN_DATA_DIR || "/app/data";
 const db = dataDir + "/budgetspin.sqlite";
 const dir = dataDir + "/backups";
@@ -146,25 +187,46 @@ if (!existsSync(db) || statSync(db).size === 0) {
 process.umask(0o077);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 chmodSync(dir, 0o700);
-const out = dir + "/budgetspin-predeploy-" + stamp + "-" + tag + ".sqlite";
+const tmp = dir + "/.budgetspin-predeploy-" + stamp + "-" + process.pid + "-" + randomBytes(6).toString("hex") + ".tmp.sqlite";
+let out = "";
 try {
   const src = new DatabaseSync(db);
-  try { src.prepare("VACUUM INTO ?").run(out); } finally { src.close(); }
-  chmodSync(out, 0o600);
-  const check = new DatabaseSync(out, { readOnly: true });
+  try { src.prepare("VACUUM INTO ?").run(tmp); } finally { src.close(); }
+  chmodSync(tmp, 0o600);
+  const check = new DatabaseSync(tmp, { readOnly: true });
   try {
     const row = check.prepare("PRAGMA integrity_check").get();
     if (Object.values(row)[0] !== "ok") throw new Error("backup failed integrity_check");
   } finally { check.close(); }
-} catch (err) {
-  try { if (existsSync(out)) unlinkSync(out); } catch {}
-  throw err;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const nonce = randomBytes(4).toString("hex");
+    const candidate = dir + "/budgetspin-predeploy-" + stamp + "-" + tag + "-" + nonce + ".sqlite";
+    try {
+      linkSync(tmp, candidate);
+      out = candidate;
+      break;
+    } catch (err) {
+      if (err && err.code === "EEXIST") continue;
+      throw err;
+    }
+  }
+  if (!out) throw new Error("could not allocate unique backup filename");
+} finally {
+  try { if (existsSync(tmp)) unlinkSync(tmp); } catch {}
 }
-const pattern = /^budgetspin-predeploy-\d{8}T\d{6}Z-sha-[0-9a-f]{7,40}\.sqlite$/;
-const all = readdirSync(dir).filter((f) => pattern.test(f)).sort();
-const drop = all.slice(0, Math.max(0, all.length - keep));
-for (const f of drop) unlinkSync(dir + "/" + f);
-console.log("[backup] wrote backups/" + out.split("/").pop() + " (integrity ok; pruned " + drop.length + ", keeping newest " + keep + ")");
+const outName = out.split("/").pop();
+const pattern = /^budgetspin-predeploy-(\d{8}T\d{6}Z)-sha-[0-9a-f]{7,40}(?:-[0-9a-f]{4,16})?\.sqlite$/;
+const prev = readdirSync(dir)
+  .filter((f) => f !== outName && pattern.test(f))
+  .map((f) => ({
+    name: f,
+    stamp: pattern.exec(f)[1],
+    mtimeNs: statSync(dir + "/" + f, { bigint: true }).mtimeNs,
+  }))
+  .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.mtimeNs < b.mtimeNs ? -1 : a.mtimeNs > b.mtimeNs ? 1 : a.name.localeCompare(b.name)));
+const drop = prev.slice(0, Math.max(0, prev.length - (keep - 1)));
+for (const item of drop) unlinkSync(dir + "/" + item.name);
+console.log("[backup] wrote backups/" + outName + " (integrity ok; pruned " + drop.length + ", keeping newest " + keep + ")");
 '
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ -n "$(compose ps --status running -q app 2>/dev/null || true)" ]; then
@@ -176,7 +238,7 @@ if [ -n "$(compose ps --status running -q app 2>/dev/null || true)" ]; then
 else
   # App not running (first deploy or stopped): one-shot container, no writer
   # competes. traefik.enable=false keeps Traefik from routing to it.
-  compose run --rm --no-deps -T --label traefik.enable=false \
+  compose_run \
     -e BUDGETSPIN_BACKUP_KEEP="$KEEP" -e BUDGETSPIN_BACKUP_STAMP="$STAMP" -e BUDGETSPIN_BACKUP_TAG="$TAG" \
     app node --input-type=module -e "$BACKUP_JS" \
     || fail 3 "pre-deploy backup failed; nothing was changed"
@@ -185,7 +247,10 @@ fi
 # ── 4. Pull the immutable artifact built and scanned by CI (Phase 4) ──────
 if [ "$NO_PULL" -eq 0 ]; then
   STEP=pull
-  compose pull --quiet app || fail 4 "pull of $IMAGE:$TAG failed (GHCR login? tag exists?)"
+  compose pull --quiet app || fail 4 "pull of $IMAGE_REF failed (GHCR login? tag exists?)"
+  EXPECTED_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE_REF" 2>/dev/null || true)
+  valid_image_id "$EXPECTED_IMAGE_ID" \
+    || fail 4 "could not resolve immutable image ID for $IMAGE_REF"
 fi
 
 # ── 5. Migrate as an explicit one-shot step, BEFORE starting (Phase 6) ────
@@ -193,12 +258,12 @@ fi
 # backward compatible (expand/contract). If this fails, the old version stays
 # up and the backup above is the restore point.
 STEP=migrate
-compose run --rm --no-deps -T --label traefik.enable=false app node migrate.mjs \
+compose_run app node migrate.mjs \
   || fail 5 "migration failed; app NOT restarted (old version still running). Restore point: latest file in backups/"
 
 # ── 6. Start the new version ──────────────────────────────────────────────
 STEP=up
-compose up -d --remove-orphans app || fail 6 "compose up failed"
+compose_up app || fail 6 "compose up failed"
 CID=$(compose ps -q app)
 [ -n "$CID" ] || fail 6 "app container not found after up"
 
@@ -218,10 +283,14 @@ done
 [ "$status" = healthy ] || fail 7 "app not healthy (last status: $status). Inspect logs on the server; roll back by redeploying the previous tag"
 log "health: healthy"
 
-# The running container must be exactly the requested artifact.
+# The running container must be running the exact immutable image ID resolved
+# for the requested artifact (not merely a mutable .Config.Image tag string).
 STEP=verify-image
-running=$(docker inspect --format '{{.Config.Image}}' "$CID" 2>/dev/null || true)
-[ "$running" = "$IMAGE:$TAG" ] || fail 6 "running image does not match $IMAGE:$TAG"
+running_id=$(docker inspect --format '{{.Image}}' "$CID" 2>/dev/null || true)
+[ "$running_id" = "$EXPECTED_IMAGE_ID" ] \
+  || fail 6 "running container image ID does not match resolved ID for $IMAGE_REF"
+running_ref=$(docker inspect --format '{{.Config.Image}}' "$CID" 2>/dev/null || true)
+[ "$running_ref" = "$IMAGE_REF" ] || fail 6 "running image does not match $IMAGE_REF"
 
 # ── 8. Smoke test: the real route answers 200 ─────────────────────────────
 STEP=smoke
@@ -230,4 +299,4 @@ compose exec -T app node -e "$SMOKE_JS" || fail 8 "smoke test GET /login failed"
 
 STEP=done
 record ok
-log "deployed $IMAGE:$TAG"
+log "deployed $IMAGE_REF"

@@ -25,6 +25,7 @@ DEPLOY_WORKFLOW = ROOT / '.github/workflows/deploy.yml'
 CI_WORKFLOW = ROOT / '.github/workflows/ci.yml'
 IMAGE = 'ghcr.io/mateodaneri/budget-spin'
 TAG = 'sha-1a2b3c4'
+IMAGE_ID = 'sha256:' + 'a' * 64
 
 FAKE_DOCKER = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -47,9 +48,21 @@ FAKE_DOCKER = textwrap.dedent('''\
     elif argv[:2] == ['image', 'inspect']:
         step = 'image-inspect'
     elif argv[:1] == ['inspect']:
-        step = 'health' if 'Health' in joined else 'inspect-image'
+        if 'Health' in joined:
+            step = 'health'
+        elif '{{.Image}}' in joined:
+            step = 'inspect-image-id'
+        else:
+            step = 'inspect-image'
     with open(os.environ['FAKE_LOG'], 'a') as log:
-        log.write(json.dumps({'step': step, 'argv': argv}) + '\\n')
+        log.write(json.dumps({
+            'step': step,
+            'argv': argv,
+            'env': {
+                'BUDGETSPIN_IMAGE': os.environ.get('BUDGETSPIN_IMAGE'),
+                'BUDGETSPIN_TAG': os.environ.get('BUDGETSPIN_TAG'),
+            },
+        }) + '\\n')
     if step == os.environ.get('FAKE_FAIL'):
         sys.exit(1)
     if step == 'ps-running':
@@ -58,10 +71,14 @@ FAKE_DOCKER = textwrap.dedent('''\
         print('cid123')
     elif step == 'health':
         print(os.environ.get('FAKE_HEALTH', 'healthy'))
+    elif step == 'inspect-image-id':
+        print(os.environ.get('FAKE_CONTAINER_IMAGE_ID', ''))
     elif step == 'inspect-image':
         print(os.environ.get('FAKE_IMAGE', ''))
     elif step == 'image-inspect':
-        sys.exit(0 if os.environ.get('FAKE_IMAGE_PRESENT') == '1' else 1)
+        if os.environ.get('FAKE_IMAGE_PRESENT', '1') != '1':
+            sys.exit(1)
+        print(os.environ.get('FAKE_RESOLVED_IMAGE_ID', ''))
     elif step == 'backup' and os.environ.get('FAKE_DATA_DIR'):
         # Execute the real backup script locally against a temp data dir.
         env = dict(os.environ, BUDGETSPIN_DATA_DIR=os.environ['FAKE_DATA_DIR'])
@@ -112,6 +129,9 @@ class Harness:
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
             'FAKE_LOG': str(self.log),
             'FAKE_IMAGE': f'{IMAGE}:{TAG}',
+            'FAKE_IMAGE_PRESENT': '1',
+            'FAKE_RESOLVED_IMAGE_ID': IMAGE_ID,
+            'FAKE_CONTAINER_IMAGE_ID': IMAGE_ID,
             'BUDGETSPIN_DIR': str(self.deploy_dir),
             'BUDGETSPIN_HEALTH_RETRIES': '3',
             'BUDGETSPIN_HEALTH_INTERVAL': '0',
@@ -136,6 +156,18 @@ class Harness:
                 continue
             out.append(call['step'])
         return out
+
+    def install_fixed_date(self, stamp='20261203T120000Z', iso='2026-12-03T12:00:00Z'):
+        script = textwrap.dedent(f'''\
+            #!/bin/sh
+            case "$*" in
+              *%Y%m%dT%H%M%SZ*) printf '%s\\n' '{stamp}' ;;
+              *) printf '%s\\n' '{iso}' ;;
+            esac
+        ''')
+        path = self.bin / 'date'
+        path.write_text(script)
+        path.chmod(0o755)
 
     def close(self):
         self.tmp.cleanup()
@@ -193,23 +225,44 @@ class ServerDeployTests(unittest.TestCase):
     def test_ssh_deploy_runs_steps_in_order(self):
         result = self.h.run(SERVER_DEPLOY, SSH_ORIGINAL_COMMAND=TAG)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.h.steps(), ['backup', 'pull', 'migrate', 'up', 'health', 'smoke'])
+        self.assertEqual(self.h.steps(), ['backup', 'pull', 'image-inspect', 'migrate', 'up', 'health', 'smoke'])
         calls = {c['step']: c['argv'] for c in self.h.calls()}
         self.assertEqual(calls['migrate'][-2:], ['node', 'migrate.mjs'])
         for flag in ('--rm', '--no-deps', '-T'):
             self.assertIn(flag, calls['migrate'])
         self.assertIn('traefik.enable=false', calls['migrate'])
+        self.assertNotIn('--pull', calls['migrate'])
         self.assertIn('--remove-orphans', calls['up'])
+        self.assertNotIn('--pull', calls['up'])
         self.assertEqual(calls['up'][-1], 'app')
         self.assertIn('-d', calls['up'])
-        # No app run uses a build; every compose call targets the prod files.
+        self.assertEqual(calls['image-inspect'], ['image', 'inspect', '--format', '{{.Id}}', f'{IMAGE}:{TAG}'])
+        self.assertEqual(calls['inspect-image-id'], ['inspect', '--format', '{{.Image}}', 'cid123'])
+        # No app run uses a build; every compose call pins project name and targets prod files.
         for call in self.h.calls():
             self.assertNotIn('build', call['argv'])
             if call['argv'][:1] == ['compose']:
                 self.assertIn('docker-compose.prod.yml', call['argv'])
+                idx = call['argv'].index('--project-name')
+                self.assertEqual(call['argv'][idx + 1], 'budget-spin')
+                self.assertEqual(call['env']['BUDGETSPIN_IMAGE'], IMAGE)
+                self.assertEqual(call['env']['BUDGETSPIN_TAG'], TAG)
         history = (self.h.deploy_dir / 'deploy-history.log').read_text()
         self.assertRegex(history, rf'Z {TAG} ok\n$')
         self.assertFalse((self.h.deploy_dir / '.deploy.lock').exists())
+
+    def test_compose_project_override_and_validation(self):
+        result = self.h.run(SERVER_DEPLOY, TAG, BUDGETSPIN_COMPOSE_PROJECT='custom_proj-1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compose_calls = [c['argv'] for c in self.h.calls() if c['argv'][:1] == ['compose']]
+        self.assertTrue(compose_calls)
+        for argv in compose_calls:
+            idx = argv.index('--project-name')
+            self.assertEqual(argv[idx + 1], 'custom_proj-1')
+        for bad in ('-bad', 'Upper', 'a b', 'a;id'):
+            with self.subTest(project=bad):
+                res = self.h.run(SERVER_DEPLOY, TAG, BUDGETSPIN_COMPOSE_PROJECT=bad)
+                self.assertEqual(res.returncode, 2)
 
     def test_backup_uses_running_container_when_up(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_RUNNING_CID='cid-old')
@@ -225,13 +278,18 @@ class ServerDeployTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.h.calls(), [])
 
-    def test_local_no_pull_skips_pull_and_requires_local_image(self):
+    def test_local_no_pull_skips_pull_and_enforces_pull_never(self):
         result = self.h.run(SERVER_DEPLOY, '--no-pull', TAG, FAKE_IMAGE_PRESENT='1')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.h.steps(), ['image-inspect', 'backup', 'migrate', 'up', 'health', 'smoke'])
+        calls = {c['step']: c['argv'] for c in self.h.calls()}
+        for step in ('backup', 'migrate', 'up'):
+            argv = calls[step]
+            idx = argv.index('--pull')
+            self.assertEqual(argv[idx + 1], 'never', f'{step}: {argv}')
 
     def test_local_no_pull_aborts_when_image_missing(self):
-        result = self.h.run(SERVER_DEPLOY, '--no-pull', TAG)
+        result = self.h.run(SERVER_DEPLOY, '--no-pull', TAG, FAKE_IMAGE_PRESENT='0')
         self.assertEqual(result.returncode, 4)
         self.assertEqual(self.h.steps(), ['image-inspect'])
 
@@ -244,12 +302,17 @@ class ServerDeployTests(unittest.TestCase):
     def test_failed_migration_aborts_before_up(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_FAIL='migrate')
         self.assertEqual(result.returncode, 5)
-        self.assertEqual(self.h.steps(), ['backup', 'pull', 'migrate'])
+        self.assertEqual(self.h.steps(), ['backup', 'pull', 'image-inspect', 'migrate'])
 
     def test_failed_pull_aborts_before_migrate(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_FAIL='pull')
         self.assertEqual(result.returncode, 4)
         self.assertEqual(self.h.steps(), ['backup', 'pull'])
+
+    def test_invalid_resolved_image_id_aborts_before_migrate(self):
+        result = self.h.run(SERVER_DEPLOY, TAG, FAKE_RESOLVED_IMAGE_ID='not-a-digest')
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(self.h.steps(), ['backup', 'pull', 'image-inspect'])
 
     def test_unhealthy_aborts_before_smoke(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_HEALTH='unhealthy')
@@ -265,6 +328,27 @@ class ServerDeployTests(unittest.TestCase):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_IMAGE=f'{IMAGE}:sha-ffffff0')
         self.assertEqual(result.returncode, 6)
         self.assertNotIn('smoke', self.h.steps())
+
+    def test_container_image_id_mismatch_fails_even_when_tag_matches(self):
+        result = self.h.run(
+            SERVER_DEPLOY, TAG,
+            FAKE_IMAGE=f'{IMAGE}:{TAG}',
+            FAKE_RESOLVED_IMAGE_ID='sha256:' + 'a' * 64,
+            FAKE_CONTAINER_IMAGE_ID='sha256:' + 'b' * 64,
+        )
+        self.assertEqual(result.returncode, 6)
+        self.assertIn('image ID does not match', result.stderr)
+        self.assertNotIn('smoke', self.h.steps())
+
+    def test_custom_budgetspin_image_propagated_and_validated(self):
+        custom = 'ghcr.io/example/budget-spin'
+        result = self.h.run(SERVER_DEPLOY, TAG, BUDGETSPIN_IMAGE=custom, FAKE_IMAGE=f'{custom}:{TAG}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = {c['step']: c for c in self.h.calls()}
+        self.assertEqual(calls['image-inspect']['argv'][-1], f'{custom}:{TAG}')
+        self.assertEqual(calls['up']['env']['BUDGETSPIN_IMAGE'], custom)
+        bad = self.h.run(SERVER_DEPLOY, TAG, BUDGETSPIN_IMAGE='ghcr.io/x;id')
+        self.assertEqual(bad.returncode, 2)
 
     def test_failed_smoke_exits_8(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_FAIL='smoke')
@@ -324,11 +408,12 @@ class BackupScriptTests(unittest.TestCase):
             'budgetspin-predeploy-20260109T000000Z-sha-aaaaaaa.sqlite',
         ])
         newest = backups / files[-1]
-        self.assertTrue(newest.name.endswith(f'-{TAG}.sqlite'))
+        self.assertRegex(newest.name, rf'^budgetspin-predeploy-\d{{8}}T\d{{6}}Z-{re.escape(TAG)}-[0-9a-f]{{8}}\.sqlite$')
         self.assertEqual(newest.stat().st_mode & 0o777, 0o600)
         self.assertEqual(newest.read_bytes()[:16], b'SQLite format 3\x00')
         self.assertTrue((backups / 'keep-me.txt').exists())
-        self.assertEqual(self.h.steps(), ['backup', 'pull', 'migrate', 'up', 'health', 'smoke'])
+        self.assertEqual([p.name for p in backups.iterdir() if p.name.startswith('.')], [])
+        self.assertEqual(self.h.steps(), ['backup', 'pull', 'image-inspect', 'migrate', 'up', 'health', 'smoke'])
 
     def test_first_deploy_without_database_skips_backup(self):
         result = self.h.run(SERVER_DEPLOY, TAG, FAKE_DATA_DIR=str(self.h.data_dir))
@@ -346,6 +431,46 @@ class BackupScriptTests(unittest.TestCase):
         backups = self.h.data_dir / 'backups'
         if backups.exists():
             self.assertEqual(list(backups.iterdir()), [])
+
+    def test_backup_collision_safety_preserves_existing_backup_on_failure_and_success(self):
+        stamp = '20261203T120000Z'
+        self.h.install_fixed_date(stamp=stamp)
+        backups = self.h.data_dir / 'backups'
+        backups.mkdir(mode=0o700)
+        existing = backups / f'budgetspin-predeploy-{stamp}-{TAG}.sqlite'
+        existing_payload = b'SQLite-existing-valid-backup-sentinel'
+        existing.write_bytes(existing_payload)
+        existing.chmod(0o600)
+
+        # 1. Failed backup with the exact same second-level timestamp must NEVER
+        #    delete or modify the existing valid backup, and leaves no temp file.
+        (self.h.data_dir / 'budgetspin.sqlite').write_text('corrupt database')
+        fail_res = self.h.run(SERVER_DEPLOY, TAG, FAKE_DATA_DIR=str(self.h.data_dir))
+        self.assertEqual(fail_res.returncode, 3)
+        self.assertTrue(existing.exists())
+        self.assertEqual(existing.read_bytes(), existing_payload)
+        self.assertEqual([p.name for p in backups.iterdir()], [existing.name])
+
+        # 2. Successful backups in the exact same second must publish to unique
+        #    filenames without overwriting or touching the existing backup.
+        (self.h.data_dir / 'budgetspin.sqlite').unlink()
+        self.make_db()
+        ok1 = self.h.run(SERVER_DEPLOY, TAG, FAKE_DATA_DIR=str(self.h.data_dir))
+        self.assertEqual(ok1.returncode, 0, ok1.stderr + ok1.stdout)
+        ok2 = self.h.run(SERVER_DEPLOY, TAG, FAKE_DATA_DIR=str(self.h.data_dir))
+        self.assertEqual(ok2.returncode, 0, ok2.stderr + ok2.stdout)
+
+        self.assertTrue(existing.exists())
+        self.assertEqual(existing.read_bytes(), existing_payload)
+        published = sorted(p for p in backups.iterdir() if p.name.startswith('budgetspin-predeploy-'))
+        self.assertEqual(len(published), 3)
+        new_files = [p for p in published if p.name != existing.name]
+        self.assertEqual(len(new_files), 2)
+        for p in new_files:
+            self.assertRegex(p.name, rf'^budgetspin-predeploy-{stamp}-{re.escape(TAG)}-[0-9a-f]{{8}}\.sqlite$')
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(p.read_bytes()[:16], b'SQLite format 3\x00')
+        self.assertEqual([p.name for p in backups.iterdir() if p.name.startswith('.')], [])
 
 
 class DeployProdTests(unittest.TestCase):
@@ -397,10 +522,14 @@ def service_block(text, name):
 
 
 class ComposeStructureTests(unittest.TestCase):
+    def test_prod_compose_pins_project_name(self):
+        text = PROD_COMPOSE.read_text()
+        self.assertRegex(text, r'(?m)^name:\s*budget-spin\s*$')
+
     def test_prod_app_uses_published_image(self):
         text = PROD_COMPOSE.read_text()
         app = service_block(text, 'app')
-        self.assertIn('image: ghcr.io/mateodaneri/budget-spin:${BUDGETSPIN_TAG:-latest}', app)
+        self.assertIn('image: ${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}:${BUDGETSPIN_TAG:-latest}', app)
         self.assertNotRegex(app, r'^\s*build:', 'app must not build on the server')
         self.assertIn(f'IMAGE="${{BUDGETSPIN_IMAGE:-{IMAGE}}}"', SERVER_DEPLOY.read_text())
 
