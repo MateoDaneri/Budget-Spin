@@ -37,11 +37,10 @@ characters** (`YYYY-MM`) of the stored timestamp.
 
 | Source | Included | Excluded before any matching |
 |---|---|---|
-| Bank notices (`transactions`) | `kind = purchase`, amount > 0, status `pending` or `confirmed`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase. A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | transfers (`transfer_out`/`transfer_in`), notices reviewed as `discarded`, zero amounts |
+| Bank notices (`transactions`) | `kind = purchase`, amount > 0, not `discarded`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase. A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | transfers (`transfer_out`/`transfer_in`), notices discarded on `/transactions`, zero amounts |
 | Splitwise (`splitwise_imports`, current account only) | expenses that are not payments and not deleted | payments (settlements) and deleted records |
 
-**Pending notices count.** A bank notice is imported as `pending` and is
-included until someone discards it on `/transactions`.
+**Imported notices count immediately.** A bank notice is imported directly as `confirmed` (no manual confirmation step) and stays in the estimate unless someone discards it on `/transactions` (which can be restored).
 
 ## 3. Decision flow (conceptual diagram, not measured data)
 
@@ -128,7 +127,6 @@ floating-point arithmetic.
 | Figure | Meaning |
 |---|---|
 | Totals per currency | sum of full bank amounts, paired owed shares and unpaid owed shares |
-| Pending bank notices | included purchases still in `pending` status |
 | Possible matches | pairs where the owed share replaced the bank amount, automatic or confirmed by hand |
 | Suggested | near matches waiting for a decision; they do not change any total |
 | Need a clear match | Splitwise expenses left out as ambiguous |
@@ -181,7 +179,7 @@ when there is a suggestion.
   omitted.
 - "Undo" returns both records to the automatic rule and to suggestions.
 
-Bank notices are reviewed separately on `/transactions` (confirm or discard).
+Bank notices are managed separately on `/transactions` (discard or restore).
 
 ## 8. Limitations (true in the current code)
 
@@ -200,10 +198,10 @@ Bank notices are reviewed separately on `/transactions` (confirm or discard).
 - **Totals are an estimate.** They can be incomplete and need review whenever
   ambiguous or omitted counts are non-zero.
 - **Amounts finer than the currency's minor unit are omitted**, not rounded.
-- **Pending imports are counted.** A notice that was never reviewed — including
-  one that is not genuine — is in the total until discarded. Bank e-mails are
-  accepted by sender address and subject only; there is no sender
-  authentication (see `HANDOFF`).
+- **Imported notices count immediately.** Every imported notice — including
+  one that is not genuine — enters the total until discarded on
+  `/transactions`. Bank e-mails are accepted by sender address and subject
+  when sender authentication is in observation mode (see `HANDOFF`).
 - Categories (saved per normalised description and editable on the source
   screens) and the payment method (credit or debit, shown on `/transactions`)
   never change the monetary calculation: a purchase counts on its date either
@@ -220,9 +218,10 @@ Bank notices are reviewed separately on `/transactions` (confirm or discard).
   like every other date here. A purchase after 21:00 local on the opening day
   is dated the next UTC day and counts; take the bank balance at 21:00 or
   enter the difference as an adjustment.
-- **A false pending notice lowers the balance** until it is discarded on
-  `/transactions`, because pending notices count (section 2) and the sender
-  check is in observation mode. The "provisional" count is the cue to review.
+- **A false imported notice lowers the balance** until it is discarded on
+  `/transactions`, because imported notices count immediately (section 2) and
+  the sender check is in observation mode. Unverified sender labels on
+  `/transactions` are the cue to inspect and discard if needed.
 - **Transfers do not count** in the net or the balance. Money sent by bank
   transfer must be entered as an adjustment until bill payments are modelled.
 
@@ -254,10 +253,10 @@ ten characters of the stored timestamp, as in section 8).
 - **Adjustments:** signed amounts with a mandatory note, for anything the
   notices miss (cash, other banks, transfers, refunds). They can be added or
   deleted, not edited.
-- **Provisional:** the net shows the month's pending, ambiguous and omitted
-  counts; the balance shows the same counts summed over every month since the
-  earliest opening date (the first month may include notices dated before the
-  opening date, so it errs towards flagging).
+- **Provisional:** the net shows the month's ambiguous and omitted counts;
+  the balance shows the same counts summed over every month since the earliest
+  opening date (the first month may include records dated before the opening
+  date, so it errs towards flagging).
 - **Input checks** (server side): known currency; a real date not after today;
   amounts with at most the currency's decimals (any extra digit is rejected,
   so `1.000` is not read as 1.00); adjustments different from zero.

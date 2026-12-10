@@ -12,7 +12,6 @@ export type ActualMonth = {
   matched: number;
   ambiguous: number;
   omitted: number;
-  pending: number;
   pairs: Array<{ bankId: number; splitwiseId: number; description: string; currency: string; paidMinor: number; owedMinor: number; manual: boolean }>;
 };
 
@@ -148,7 +147,7 @@ export function calculateActualMonth(month: string, bank: Bank[], shared: Shared
   }
   for (const r of bank.filter((x) => inMonthRefund(month, x))) fromBank(r, -r.amountMinor);
   contributions.sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source) || a.refId - b.refId);
-  return { totals: totalsOf(contributions), contributions, matched, ambiguous, omitted, pending: purchases.filter((x) => x.status === "pending").length, pairs };
+  return { totals: totalsOf(contributions), contributions, matched, ambiguous, omitted, pairs };
 }
 
 function totalsOf(contributions: readonly ActualContribution[]): ActualMonth["totals"] {

@@ -27,7 +27,7 @@ export function PaymentProfiles(props: Props) {
             const assigned = links.find((l) => l.transactionId === txn.id);
             const ambiguous = active.some((p) => p.billId !== bill.id && matchesPaymentProfile(p, txn, own));
             const currency = currencies.find((c) => c.code === txn.currencyCode)!;
-            return <li key={txn.id}><div><strong>{txn.currencyCode} {formatMoney(txn.amountMinor, currency)}</strong><div className="muted"><time dateTime={txn.txnDate}>{txn.txnDate.slice(0, 10)}</time> · {txn.description} · {txn.status === "pending" ? "notice pending review" : "reviewed"}</div></div>
+            return <li key={txn.id}><div><strong>{txn.currencyCode} {formatMoney(txn.amountMinor, currency)}</strong><div className="muted"><time dateTime={txn.txnDate}>{txn.txnDate.slice(0, 10)}</time> · {txn.description}</div></div>
               {assigned ? <span className="profile-assignment">Linked to {bills.find((b) => b.id === assigned.billId)?.name} · {assigned.month}</span>
                 : profile.status === "provisional" ? <span className="muted">Confirm profile first</span>
                   : ambiguous ? <span className="muted">Matches multiple bills. Edit the rules first.</span>

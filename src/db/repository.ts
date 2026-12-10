@@ -112,7 +112,7 @@ export type PlanItem = {
 };
 
 export type TransactionKind = "purchase" | "transfer_out" | "transfer_in";
-export type TransactionStatus = "confirmed" | "pending" | "discarded";
+export type TransactionStatus = "confirmed" | "discarded";
 
 export type Transaction = {
   id: number;
@@ -1186,7 +1186,6 @@ export function insertImportedTransaction(input: {
   source: string;
   messageId: string;
   rawExcerpt?: string | null;
-  status?: "confirmed" | "pending";
   senderAuth?: SenderAuthVerdict | null;
 }): { inserted: boolean } {
   migrate();
@@ -1212,7 +1211,7 @@ export function insertImportedTransaction(input: {
       input.source,
       input.messageId,
       input.rawExcerpt ?? null,
-      input.status ?? "confirmed",
+      "confirmed",
       nowIso(),
       input.kind ?? "purchase",
       input.senderAuth ?? null,
@@ -1232,7 +1231,7 @@ export function listTransactions(limit = 200): Transaction[] {
     .prepare(`
       SELECT t.id, t.user_id, t.txn_date, t.description, t.currency_code, t.amount_minor, t.category_id,
         t.card_network, t.card_last4, t.source, t.message_id, t.raw_excerpt, t.kind,
-        COALESCE(r.decision, t.status) AS status, t.created_at, t.sender_auth, t.payment_method,
+        CASE WHEN COALESCE(r.decision, t.status) = 'discarded' THEN 'discarded' ELSE 'confirmed' END AS status, t.created_at, t.sender_auth, t.payment_method,
         t.counterparty_bank, t.counterparty_last4, t.is_refund, t.is_bill_payment
       FROM transactions t
       LEFT JOIN transaction_reviews r ON r.transaction_id = t.id

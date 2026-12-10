@@ -117,7 +117,7 @@ export function confirmPair(bankId: number, splitwiseId: number, month: string):
   db.exec("BEGIN IMMEDIATE");
   try {
     const bank = db.prepare(`SELECT t.id, t.txn_date AS txnDate, t.description, t.currency_code AS currencyCode, t.amount_minor AS amountMinor,
-      t.kind, COALESCE(r.decision, t.status) AS status
+      t.kind, CASE WHEN COALESCE(r.decision, t.status) = 'discarded' THEN 'discarded' ELSE 'confirmed' END AS status
       FROM transactions t LEFT JOIN transaction_reviews r ON r.transaction_id=t.id WHERE t.id=? AND t.user_id=?`).get(bankId, LOCAL_USER_ID) as ActualBank | undefined;
     const stored = db.prepare(`SELECT i.account_id AS accountId, i.expense_id AS id, i.txn_date AS date, i.description, i.currency, i.total, i.paid, i.owed,
       i.payment, i.deleted FROM splitwise_imports i JOIN splitwise_sync_account a ON a.account_id=i.account_id

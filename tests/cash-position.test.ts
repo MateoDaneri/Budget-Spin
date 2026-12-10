@@ -4,7 +4,7 @@ import { balanceByCurrency, monthlyNetByCurrency, type IncomeSchedule } from "@/
 
 const income = (currencyCode: string, amountMinor: number, startDate: string, endDate: string | null = null): IncomeSchedule => ({ frequency: "monthly", startDate, endDate, currencyCode, amountMinor });
 const spend = (date: string, currency: string, amountMinor: number, refId = 1): ActualContribution => ({ date, currency, amountMinor, source: "bank", refId });
-const month = (contributions: ActualContribution[], counts: Partial<ActualMonth> = {}): ActualMonth => ({ totals: [], contributions, matched: 0, ambiguous: 0, omitted: 0, pending: 0, pairs: [], ...counts });
+const month = (contributions: ActualContribution[], counts: Partial<ActualMonth> = {}): ActualMonth => ({ totals: [], contributions, matched: 0, ambiguous: 0, omitted: 0, pairs: [], ...counts });
 const byMonth = (all: ActualContribution[]) => (key: string) => month(all.filter((item) => item.date.startsWith(key)));
 
 describe("monthlyNetByCurrency", () => {
@@ -67,11 +67,11 @@ describe("balanceByCurrency", () => {
       incomes: [],
       actualForMonth: (key) => {
         seen.push(key);
-        return month([], { pending: 1, ambiguous: 2, omitted: 3 });
+        return month([], { ambiguous: 2, omitted: 3 });
       }
     });
     expect(seen).toEqual(["2026-09", "2026-10", "2026-11"]);
-    expect(quality).toEqual({ pending: 3, ambiguous: 6, omitted: 9 });
+    expect(quality).toEqual({ ambiguous: 6, omitted: 9 });
   });
 
   it("keeps the opening amount when the opening date is after today", () => {

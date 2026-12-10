@@ -18,6 +18,8 @@ export async function reviewTransactionAction(formData: FormData) {
   try {
     reviewImportedTransaction(id, decision);
     revalidatePath("/transactions");
+    revalidatePath("/");
+    revalidatePath("/bills");
   } catch {
     redirect("/transactions?error=Could+not+save+the+review.");
   }

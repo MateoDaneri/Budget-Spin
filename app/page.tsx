@@ -68,8 +68,8 @@ export default async function DashboardPage({ searchParams }: Props) {
   const netByCode = new Map(realNet.map((item) => [item.currency, item]));
   const realNetCurrencies = [...new Set([...netByCode.keys(), ...balanceByCode.keys()])].sort();
   // The month's net and the balance cover different periods, so each gets its own review count.
-  const netReviewCount = actual.pending + actual.ambiguous + actual.omitted;
-  const balanceReviewCount = balances.length > 0 ? quality.pending + quality.ambiguous + quality.omitted : 0;
+  const netReviewCount = actual.ambiguous + actual.omitted;
+  const balanceReviewCount = balances.length > 0 ? quality.ambiguous + quality.omitted : 0;
   const trend = trailingMonths(month, 6).map((trendMonth) =>
     calculateMonthMetrics({ month: trendMonth, incomes, expenses, currencies, baseCurrency })
   );
@@ -199,13 +199,14 @@ export default async function DashboardPage({ searchParams }: Props) {
             ))}
           </ul>
         )}
-        <ul className="count-chips" aria-label="Review counts">
-          <li className="count-chip"><strong>{actual.pending}</strong> pending notices</li>
-          {actual.matched > 0 && <li className="count-chip"><strong>{actual.matched}</strong> possible {actual.matched === 1 ? "match" : "matches"}</li>}
-          {suggestions.length > 0 && <li className="count-chip count-chip-warning"><strong>{suggestions.length}</strong> suggested</li>}
-          {actual.ambiguous > 0 && <li className="count-chip count-chip-warning"><strong>{actual.ambiguous}</strong> need a clear match</li>}
-          {actual.omitted > 0 && <li className="count-chip count-chip-muted"><strong>{actual.omitted}</strong> unavailable</li>}
-        </ul>
+        {(actual.matched > 0 || suggestions.length > 0 || actual.ambiguous > 0 || actual.omitted > 0) && (
+          <ul className="count-chips" aria-label="Review counts">
+            {actual.matched > 0 && <li className="count-chip"><strong>{actual.matched}</strong> possible {actual.matched === 1 ? "match" : "matches"}</li>}
+            {suggestions.length > 0 && <li className="count-chip count-chip-warning"><strong>{suggestions.length}</strong> suggested</li>}
+            {actual.ambiguous > 0 && <li className="count-chip count-chip-warning"><strong>{actual.ambiguous}</strong> need a clear match</li>}
+            {actual.omitted > 0 && <li className="count-chip count-chip-muted"><strong>{actual.omitted}</strong> unavailable</li>}
+          </ul>
+        )}
         {reviewCount > 0 && <details className="actual-pairs" open={suggestions.length > 0}><summary>Review matches ({reviewCount})</summary>
           {suggestions.length > 0 && <><h3>Suggested</h3>
           <ul>{suggestions.map((item) => <li key={`suggested:${item.bankId}:${item.splitwiseId}`}><div id={`suggested-${item.bankId}-${item.splitwiseId}`}><strong>{item.bankDescription}</strong><span>{item.splitwiseDescription} · {item.bankDate} / {item.splitwiseDate}</span><span>Bank {showAmount(item.currency, item.paidMinor)} · your share {showAmount(item.currency, item.owedMinor)}</span></div><div className="pair-actions"><form action={confirmPairAction}><input type="hidden" name="bank" value={item.bankId}/><input type="hidden" name="shared" value={item.splitwiseId}/><input type="hidden" name="month" value={month}/><button className="button" type="submit" aria-describedby={`suggested-${item.bankId}-${item.splitwiseId}`}>Same expense</button></form><form action={setPairExclusionAction}><input type="hidden" name="bank" value={item.bankId}/><input type="hidden" name="shared" value={item.splitwiseId}/><input type="hidden" name="month" value={month}/><button className="button button-secondary" name="exclude" value="yes" type="submit" aria-describedby={`suggested-${item.bankId}-${item.splitwiseId}`}>Not the same</button></form></div></li>)}</ul></>}
@@ -218,7 +219,7 @@ export default async function DashboardPage({ searchParams }: Props) {
         <p className="actual-links"><Link href="/transactions">Bank notices</Link><Link href="/splitwise">Shared expenses</Link></p>
       </section>
       <section className="overview-shortcuts" aria-label="Explore your finances">
-        <Link href="/transactions"><span className="shortcut-icon" aria-hidden="true">↔</span><span><strong>Imported activity</strong><small>Review transactions</small></span><b aria-hidden="true">↗</b></Link>
+        <Link href="/transactions"><span className="shortcut-icon" aria-hidden="true">↔</span><span><strong>Imported activity</strong><small>View transactions</small></span><b aria-hidden="true">↗</b></Link>
         <Link href="/splitwise"><span className="shortcut-icon" aria-hidden="true">◎</span><span><strong>Splitwise</strong><small>View shared expenses</small></span><b aria-hidden="true">↗</b></Link>
         <Link href="/expenses"><span className="shortcut-icon">◫</span><span><strong>Recurring expenses</strong><small>Manage your plan</small></span><b aria-hidden="true">↗</b></Link>
       </section>
