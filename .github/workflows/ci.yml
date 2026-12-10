@@ -132,6 +132,13 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
 
+      # Daily UTC cache key for the runtime `apt-get upgrade` layer so Debian
+      # security updates are picked up fresh without busting the builder cache,
+      # while keeping build+scan and push bit-for-bit identical in the same run.
+      - name: Compute OS patch date
+        id: os-patch
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       # Build amd64 and load it into the local Docker daemon so Trivy and syft
       # can inspect the exact artifact BEFORE it is ever pushed. provenance:false
       # keeps it a plain single-arch image (attestations break `load`). The gha
@@ -145,6 +152,8 @@ jobs:
           push: false
           tags: budgetspin:ci
           provenance: false
+          build-args: |
+            OS_PATCH_DATE=${{ steps.os-patch.outputs.date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -237,4 +246,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false
+          build-args: |
+            OS_PATCH_DATE=${{ steps.os-patch.outputs.date }}
           cache-from: type=gha

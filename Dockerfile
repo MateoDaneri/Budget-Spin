@@ -43,7 +43,12 @@ ENV NODE_ENV=production \
 # Trade-off: `apt-get upgrade` hace que dos builds del mismo commit en días
 # distintos puedan diferir en paquetes del SO; el digest de la imagen final
 # sigue siendo lo que se aprueba y despliega.
-RUN apt-get update \
+# Invalida solo esta capa de parches OS una vez por día UTC cuando CI pasa
+# OS_PATCH_DATE=YYYY-MM-DD (mismo valor en build+scan y push dentro del mismo
+# run, preservando la paridad del artefacto escaneado y la caché del builder).
+ARG OS_PATCH_DATE=0
+RUN : "${OS_PATCH_DATE}" \
+ && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
