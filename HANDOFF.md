@@ -145,9 +145,9 @@ and `/splitwise`; ten on `main` today, see "UI layout & navigation"). The moneta
 Mailbox (IMAP, read-only)
   → From + Subject candidate filter      ← trust boundary: sender auth recorded, not enforced
   → Itaú parser (purchase / transfer)
-      ├─ ok      → transactions (status = pending, dedup by Message-ID,
+      ├─ ok      → transactions (status = confirmed, dedup by Message-ID,
       │              sender_auth = pass | fail | none, observation only)
-      │              → /transactions: confirm or discard (transaction_reviews)
+      │              → /transactions: discard or restore (transaction_reviews)
       │              → observed spending on the dashboard
       └─ failure → quarantine (locator + reason code, no body)
 
@@ -155,13 +155,13 @@ Splitwise API (bearer API key)
   → splitwise_imports (incremental by provider updated_at; full pass at least every 7 days)
   → observed spending on the dashboard → rejected pairs in import_pair_exclusions
 ```
-Pending notices count in observed spending until discarded; transfers are
+Imported notices count in observed spending immediately unless discarded; transfers are
 imported but only purchases enter the calculation.
 
 ### New modules
 | Path | Role |
 |---|---|
-| `src/ingest/ingest-itau.ts` | One ingest pass over IMAP (the only mail provider; the Gmail API / OAuth path was removed): processes candidates, inserts as `pending` (dedup by Message-ID), writes an `ingest_runs` row |
+| `src/ingest/ingest-itau.ts` | One ingest pass over IMAP (the only mail provider; the Gmail API / OAuth path was removed): processes candidates, inserts directly as `confirmed` (dedup by Message-ID), writes an `ingest_runs` row |
 | `src/ingest/imap.ts`, `imap-quarantine.ts` | Read-only IMAP by UID window (500 UIDs, 1 MiB per message, up to 10 windows per pass); cursor = `UIDVALIDITY` + last UID in `ingest_cursors`; private JSON quarantine (UID + reason, max 1000) |
 | `src/ingest/itau-parser.ts`, `itau-transfer.ts` | Pure parsers. Candidate = sender address in the bank's domain + subject pattern. Defines the fixed quarantine reasons |
 | `src/ingest/sender-auth.ts` | Pure parser of `Authentication-Results` (8 KB cap per header, 32 instances, linear scanner, bounded regexes) and the per-notice verdict `pass` / `fail` / `none`; trusted authserv-id from `ITAU_IMAP_AUTHSERV_ID`. Mode from `ITAU_IMAP_SENDER_AUTH_MODE`: `observe` (default) or opt-in `enforce` (MEJ-002) |
@@ -169,7 +169,7 @@ imported but only purchases enter the calculation.
 | `src/splitwise/*` | Client (pagination with a time budget and page cap, no item ceiling), credential (env or private file), snapshot store, activity/balance store, `syncSplitwise()` (chooses a full or incremental pass; details in `RUNBOOK`) |
 | `src/finance/actual-spending.ts`, `src/actions/reconciliation.ts` | Observed spending and pair rejection (see `FINANCIAL-RULES`) |
 | `app/api/ingest/itau`, `app/api/ingest/splitwise` | POST trigger routes: 503 not configured, 401 bad token (constant-time compare), 409 already running (per process), 500 generic failure |
-| `app/transactions`, `app/splitwise` | Review screen (confirm/discard, category) and Splitwise page (stored expenses, live balances, activity) |
+| `app/transactions`, `app/splitwise` | Imported activity screen (discard/restore, category, recurring, contacts) and Splitwise page (stored expenses, live balances, activity) |
 
 ### New tables
 | Table | Holds |
@@ -180,9 +180,9 @@ imported but only purchases enter the calculation.
 | `contacts` | Named transfer destinations (`/transactions` → "Name"): last digits (unique per user; the bank name is not part of the key), name, own-account flag. Digits are re-read from the stored transfer. Display only: no effect on totals |
 | `card_payments` | "Aviso de pago de tarjeta de crédito" by Message-ID and date only (the notice body is an image, no amount). Shown on `/bills`; never counted |
 | `card_statements` | Visa statement summaries (PR #81): issue date, due date and printed totals in UYU and/or USD, primary key user + Message-ID. Shown on `/bills`; never counted. See "Visa statement summaries" below |
-| `schema_migrations` | Versioned migration ledger (`name`, `applied_at`, `checksum`) owned by `src/db/migrator.ts`. Records ordered TS migrations (`0001_baseline_tables`, `0002_legacy_column_convergence`, `payment_method_backfill`, `0004_payment_profiles`) with SHA-256 checksums over each migration's declared `source` descriptor (DDL/step spec; not arbitrary TS helpers outside `source`), failing closed on drift; preserves legacy `payment_method_backfill` rows with `checksum = NULL` (see BITACORA OBS-012) |
+| `schema_migrations` | Versioned migration ledger (`name`, `applied_at`, `checksum`) owned by `src/db/migrator.ts`. Records ordered TS migrations (`0001_baseline_tables`, `0002_legacy_column_convergence`, `payment_method_backfill`, `0004_payment_profiles`, `0005_confirm_pending_transactions`) with SHA-256 checksums over each migration's declared `source` descriptor (DDL/step spec; not arbitrary TS helpers outside `source`), failing closed on drift; preserves legacy `payment_method_backfill` rows with `checksum = NULL` (see BITACORA OBS-012) |
 | `payment_profiles`, `bill_payment_links` | User-owned recipient recognition rules (exact merchant text, or destination last 3–4 digits + explicit bank alias + currency) and explicit one-to-one links from an eligible transaction to a bill month (`/bills`). See "Payment profiles and bill allocations" below |
-| `transaction_reviews` | Confirm/discard decision per transaction; the original import row is kept, the effective status is the decision if any |
+| `transaction_reviews` | Discard/restore decision per transaction (`discarded` / `confirmed`); the original import row and its `message_id` deduplication key are kept, and the effective status is `discarded` only when discarded |
 | `ingest_cursors`, `ingest_runs` | IMAP cursor per mailbox identity hash; one row per ingest pass (counts, `ok`/`error`, fixed error text) |
 | `splitwise_sync_account`, `splitwise_imports` | Pinned Splitwise account + last sync time, update watermark (`updated_watermark`) and last full pass (`full_synced_at`); expenses by account and expense ID (shares as decimal strings) |
 | `splitwise_activity_events`, `splitwise_activity_sync`, `splitwise_balance_observations` | Bounded activity feed and balance observations |
@@ -250,8 +250,8 @@ removed before the profiles are started (migration in `RUNBOOK`).
 A notice is accepted as a bank notice when its single `From` address is in the
 bank's domain and its subject matches a known pattern (`isItauAviso`,
 `isItauTransfer`). Anyone able to deliver mail to the mailbox can forge such a
-notice; it is imported as `pending` and **counted in observed spending until
-someone discards it** on `/transactions`. Mailbox authentication does not change
+notice; it is imported directly as `confirmed` and **counted in observed spending
+until someone discards it** on `/transactions`. Mailbox authentication does not change
 this: it authenticates access to the mailbox, not the sender.
 
 Merged via PR 65 and deployed on 2026-11-11 (MEJ-002 in
@@ -270,13 +270,12 @@ observation mode):
   `dmarc=pass` for another domain, or dkim results with no aligned pass;
   `none` = no trusted header or no dkim/dmarc result.
 - **Shown:** `/transactions` labels `fail` ("Sender check failed") and `none`
-  ("Sender unverified") per row and counts pending notices that are not `pass`
-  in the page header.
+  ("Sender unverified") per row and counts non-discarded notices that are not
+  `pass` in the page header.
 - **Not enforced by default:** in the default `observe` mode nothing is blocked
   or quarantined, and totals are unchanged by the verdict. A forged notice still
-  counts in observed spending until discarded. Compensating control: review
-  pending notices, starting with the labelled ones, before relying on the
-  totals.
+  counts in observed spending until discarded. Compensating control: inspect
+  labelled unverified notices on `/transactions` and discard any forged one.
 - **Opt-in enforcement** (merged into local `main`, pending CI/server validation
   and deploy): `ITAU_IMAP_SENDER_AUTH_MODE=enforce` quarantines every bank notice
   (purchase, transfer, bill payment, card payment) whose verdict is not `pass`,

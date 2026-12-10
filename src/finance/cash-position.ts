@@ -21,7 +21,7 @@ export type CurrencyBalance = {
   adjustmentsMinor: number;
   balanceMinor: number;
 };
-export type DataQuality = { pending: number; ambiguous: number; omitted: number };
+export type DataQuality = { ambiguous: number; omitted: number };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -57,7 +57,7 @@ export function balanceByCurrency(input: {
   adjustments: BalanceAdjustment[];
   actualForMonth: (month: string) => ActualMonth;
 }): { balances: CurrencyBalance[]; quality: DataQuality } {
-  const quality: DataQuality = { pending: 0, ambiguous: 0, omitted: 0 };
+  const quality: DataQuality = { ambiguous: 0, omitted: 0 };
   const active = input.openings.filter((opening) => opening.asOfDate < input.today);
   const contributions: ActualMonth["contributions"] = [];
 
@@ -67,7 +67,6 @@ export function balanceByCurrency(input: {
     for (let month = firstMonth; month <= lastMonth; month = addMonths(month, 1)) {
       const actual = input.actualForMonth(month);
       contributions.push(...actual.contributions);
-      quality.pending += actual.pending;
       quality.ambiguous += actual.ambiguous;
       quality.omitted += actual.omitted;
     }

@@ -50,8 +50,8 @@ describe("imported transactions", () => {
   });
 
   it("stores a transfer separately from a purchase", () => {
-    insertImportedTransaction({ ...sample, kind: "transfer_out", status: "pending" });
-    expect(listTransactions()[0]).toMatchObject({ kind: "transfer_out", status: "pending" });
+    insertImportedTransaction({ ...sample, kind: "transfer_out" });
+    expect(listTransactions()[0]).toMatchObject({ kind: "transfer_out", status: "confirmed" });
   });
 
   it("skips a second insert with the same Message-ID (idempotent re-processing)", () => {
@@ -66,8 +66,8 @@ describe("imported transactions", () => {
     expect(listTransactions()).toHaveLength(2);
   });
 
-  it("preserves the import and its deduplication key when reviewed or discarded", () => {
-    insertImportedTransaction({ ...sample, status: "pending" });
+  it("preserves the import and its deduplication key when discarded or restored", () => {
+    insertImportedTransaction(sample);
     const id = listTransactions()[0].id;
     reviewImportedTransaction(id, "discarded");
     expect(listTransactions()[0].status).toBe("discarded");

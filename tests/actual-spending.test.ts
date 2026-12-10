@@ -7,12 +7,12 @@ function checked(result: ActualMonth): ActualMonth {
   expect(result.totals).toEqual([...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amountMinor]) => ({ currency, amountMinor })));
   return result;
 }
-const bank = (id: number, values = {}) => ({ id, txnDate: "2026-11-05T12:00:00Z", description: "Café Example", currencyCode: "UYU", amountMinor: 10000, kind: "purchase" as const, status: "pending" as const, ...values });
+const bank = (id: number, values = {}) => ({ id, txnDate: "2026-11-05T12:00:00Z", description: "Café Example", currencyCode: "UYU", amountMinor: 10000, kind: "purchase" as const, status: "confirmed" as const, ...values });
 const shared = (id: number, values = {}) => ({ id, date: "2026-11-05T09:00:00Z", description: "café example", currency: "UYU", total: "100.00", paid: "100.00", owed: "40.00", payment: false, deleted: false, ...values });
 const units = new Map([["UYU", 2], ["USD", 2]]);
 const compute = (b: ReturnType<typeof bank>[], s: ReturnType<typeof shared>[], minorUnits: ReadonlyMap<string, number> = units) => checked(calculateActualMonth("2026-11", b, s, minorUnits));
 describe("actual spending reconciliation", () => {
-  it("uses personal share for a unique exact match", () => expect(compute([bank(1)], [shared(2)])).toMatchObject({ totals: [{ currency: "UYU", amountMinor: 4000 }], matched: 1, pending: 1 }));
+  it("uses personal share for a unique exact match", () => expect(compute([bank(1)], [shared(2)])).toMatchObject({ totals: [{ currency: "UYU", amountMinor: 4000 }], matched: 1 }));
   it("does not silently pair repeated purchases or installments", () => expect(compute([bank(1), bank(2)], [shared(1)])).toMatchObject({ totals: [{ currency: "UYU", amountMinor: 20000 }], matched: 0, ambiguous: 1 }));
   it("does not pair repeated shared rows with one bank notice", () => expect(compute([bank(1)], [shared(1), shared(2)])).toMatchObject({ totals: [{ currency: "UYU", amountMinor: 10000 }], ambiguous: 2 }));
   it("adds another payer's own share, excludes payments/deletions and keeps currencies separate", () => expect(compute([bank(1)], [shared(1, { paid: "0.00", currency: "USD" }), shared(2, { payment: true }), shared(3, { deleted: true })])).toMatchObject({ totals: [{ currency: "USD", amountMinor: 4000 }, { currency: "UYU", amountMinor: 10000 }], matched: 0, ambiguous: 0 }));

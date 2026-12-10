@@ -165,12 +165,12 @@
         <table>
           <thead><tr><th scope="col">Source</th><th scope="col">Included</th><th scope="col">Excluded before any matching</th></tr></thead>
           <tbody>
-            <tr><td>Bank notices (<code>transactions</code>)</td><td><code>kind = purchase</code>, amount &gt; 0, status <code>pending</code> or <code>confirmed</code>; a <strong>refund</strong> (<code>is_refund</code>, from “Aviso de consumo reembolsado”) <strong>subtracts</strong> its amount on its own date and never takes part in pairing; an <strong>Itaú Pagos</strong> payment (“Pago realizado”, <code>is_bill_payment</code>) counts like a purchase. A <strong>card statement payment</strong> notice is recorded by date only (<code>card_payments</code>) and never counts: the purchases it pays were already counted</td><td>transfers (<code>transfer_out</code>/<code>transfer_in</code>), notices reviewed as <code>discarded</code>, zero amounts</td></tr>
+            <tr><td>Bank notices (<code>transactions</code>)</td><td><code>kind = purchase</code>, amount &gt; 0, not <code>discarded</code>; a <strong>refund</strong> (<code>is_refund</code>, from “Aviso de consumo reembolsado”) <strong>subtracts</strong> its amount on its own date and never takes part in pairing; an <strong>Itaú Pagos</strong> payment (“Pago realizado”, <code>is_bill_payment</code>) counts like a purchase. A <strong>card statement payment</strong> notice is recorded by date only (<code>card_payments</code>) and never counts: the purchases it pays were already counted</td><td>transfers (<code>transfer_out</code>/<code>transfer_in</code>), notices discarded on <code>/transactions</code>, zero amounts</td></tr>
             <tr><td>Splitwise (<code>splitwise_imports</code>, current account only)</td><td>expenses that are not payments and not deleted</td><td>payments (settlements) and deleted records</td></tr>
           </tbody>
         </table>
       </div>
-      <p><strong>Pending notices count.</strong> A bank notice is imported as <code>pending</code> and stays in the estimate until someone discards it on <a href="#review">/transactions</a>.</p>
+      <p><strong>Imported notices count immediately.</strong> A bank notice is imported directly as <code>confirmed</code> (no manual confirmation step) and stays in the estimate unless someone discards it on <a href="#review">/transactions</a> (which can be restored).</p>
     </section>
 
     <section class="card" id="flow" aria-labelledby="flow-h">
@@ -195,7 +195,7 @@
             <rect class="fd-dec" x="10" y="10" width="220" height="64" rx="10" />
             <text class="fd-h" x="120" y="32" text-anchor="middle">Purchase in this month?</text>
             <text class="fd-t" x="120" y="50" text-anchor="middle">kind purchase · amount &gt; 0 ·</text>
-            <text class="fd-t" x="120" y="65" text-anchor="middle">not discarded (pending counts)</text>
+            <text class="fd-t" x="120" y="65" text-anchor="middle">not discarded</text>
             <line class="fd-a" x1="230" y1="42" x2="248" y2="42" marker-end="url(#arrow-b)" />
             <text class="fd-l" x="239" y="35" text-anchor="middle">no</text>
             <rect class="fd-drop" x="250" y="18" width="102" height="48" rx="10" />
@@ -371,7 +371,6 @@
           <thead><tr><th scope="col">Figure</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
             <tr><td>Totals per currency</td><td>Sum of full bank amounts, paired owed shares and unpaid owed shares.</td></tr>
-            <tr><td>Pending bank notices</td><td>Included purchases still in <code>pending</code> status.</td></tr>
             <tr><td>Possible matches</td><td>Pairs where the owed share replaced the bank amount, automatic or confirmed by hand.</td></tr>
             <tr><td>Suggested</td><td>Near matches waiting for a decision. They do not change any total.</td></tr>
             <tr><td>Need a clear match</td><td>Splitwise expenses left out as ambiguous.</td></tr>
@@ -412,7 +411,7 @@
         <li>A confirmed pair counts exactly like an automatic one (owed share instead of the bank amount) and takes priority over the automatic rule. It is re-checked on every calculation: if the paid share no longer equals the bank amount, the shares are no longer usable, or one record left the month, it is <strong>not applied</strong>, the bank purchase counts in full and the pair is counted as omitted.</li>
         <li>“Undo” returns both records to the automatic rule and to suggestions.</li>
       </ul>
-      <p>Bank notices are reviewed separately on <code>/transactions</code> (confirm or discard).</p>
+      <p>Bank notices are managed separately on <code>/transactions</code> (discard or restore).</p>
     </section>
 
     <section class="card" id="limits" aria-labelledby="limits-h">
@@ -423,12 +422,12 @@
         <li><strong>A manual confirmation is trusted.</strong> Suggestions ignore the description, so a wrong “Same expense” replaces the bank amount with the owed share and <strong>underestimates</strong> spending until it is undone.</li>
         <li><strong>Totals are an estimate.</strong> They can be incomplete and need review whenever the ambiguous or omitted counts are not zero.</li>
         <li><strong>Amounts finer than the currency's minor unit are omitted</strong>, not rounded.</li>
-        <li><strong>Pending imports are counted.</strong> A notice that was never reviewed — including one that is not genuine — is in the total until discarded. Bank e-mails are accepted by sender address and subject only; there is no sender authentication (see <a href="HANDOFF.html">HANDOFF</a>).</li>
+        <li><strong>Imported notices count immediately.</strong> Every imported notice — including one that is not genuine — enters the total until discarded on <code>/transactions</code>. Bank e-mails are accepted by sender address and subject when sender authentication is in observation mode (see <a href="HANDOFF.html">HANDOFF</a>).</li>
         <li>Categories (saved per normalised description and editable on the source screens) and the payment method (credit or debit, shown on <code>/transactions</code>) never change the monetary calculation: a purchase counts on its date either way.</li>
         <li>A changed or deleted Splitwise record is recalculated after the next successful snapshot; records missing from a provider response are kept, not assumed deleted.</li>
         <li><strong>Editing or deleting an income rewrites past balances.</strong> Incomes have no history: an edit changes every past occurrence (a raise entered by editing the amount adds the difference to months already in the balance), and a deleted income disappears from every month. To change or stop an income, set an end date on it and add a new one.</li>
         <li><strong>The opening date is a UTC day.</strong> It ends at 21:00 Uruguay time (UTC−3), like every other date here. A purchase after 21:00 local on the opening day is dated the next UTC day and counts; take the bank balance at 21:00 or enter the difference as an adjustment.</li>
-        <li><strong>A false pending notice lowers the balance</strong> until it is discarded on <code>/transactions</code>, because pending notices count (<a href="#inputs">section 2</a>) and the sender check is in observation mode. The “provisional” count is the cue to review.</li>
+        <li><strong>A false imported notice lowers the balance</strong> until it is discarded on <code>/transactions</code>, because imported notices count immediately (<a href="#inputs">section 2</a>) and the sender check is in observation mode. Unverified sender labels on <code>/transactions</code> are the cue to inspect and discard if needed.</li>
         <li><strong>Transfers do not count</strong> in the net or the balance. Money sent by bank transfer must be entered as an adjustment until bill payments are modelled.</li>
       </ul>
     </section>
@@ -479,7 +478,7 @@
         <li><strong>Opening balance:</strong> one per currency, set on <code>/balance</code> with an amount (negative allowed) and a date. It is the amount at the <strong>end</strong> of that UTC day (21:00 Uruguay time), so movements on the opening date itself are not counted again. A currency without an opening balance shows no balance. An opening date after today shows the opening amount unchanged.</li>
         <li><strong>Income:</strong> the configured incomes (<code>/income</code>), each counted on the dates its recurrence produces. It is not confirmed by any notice.</li>
         <li><strong>Adjustments:</strong> signed amounts with a mandatory note, for anything the notices miss (cash, other banks, transfers, refunds). They can be added or deleted, not edited.</li>
-        <li><strong>Provisional:</strong> the net shows the month's pending, ambiguous and omitted counts; the balance shows the same counts summed over every month since the earliest opening date (the first month may include notices dated before the opening date, so it errs towards flagging).</li>
+        <li><strong>Provisional:</strong> the net shows the month's ambiguous and omitted counts; the balance shows the same counts summed over every month since the earliest opening date (the first month may include records dated before the opening date, so it errs towards flagging).</li>
         <li><strong>Input checks</strong> (server side): known currency; a real date not after today; amounts with at most the currency's decimals (any extra digit is rejected, so <code>1.000</code> is not read as 1.00); adjustments different from zero.</li>
       </ul>
     </section>

@@ -18,6 +18,7 @@ import {
   listCategories,
   listIncomeItems,
   listRecurringExpenses,
+  listTransactions,
   migrate,
   upsertCategory
 } from "@/src/db/repository";
@@ -385,6 +386,30 @@ describe("versioned SQLite migrations", () => {
 
     const marker = listAppliedMigrations().find((entry) => entry.name === "payment_method_backfill");
     expect(marker?.checksum).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("normalizes historical pending transactions to confirmed while keeping discarded reviews", () => {
+    migrate();
+    const db = getDb();
+    const ts = "2026-11-15T10:00:00.000Z";
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0005_confirm_pending_transactions'").run();
+    const insertTxn = db.prepare(
+      "INSERT INTO transactions (user_id, txn_date, description, currency_code, amount_minor, message_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    const pendingId = Number(insertTxn.run(LOCAL_USER_ID, "2026-11-15", "ACTIVE SHOP", "UYU", 5000, "<pending-1@example.test>", "pending", ts).lastInsertRowid);
+    const discardedId = Number(insertTxn.run(LOCAL_USER_ID, "2026-11-15", "DISCARDED SHOP", "UYU", 7000, "<pending-2@example.test>", "pending", ts).lastInsertRowid);
+    db.prepare("INSERT INTO transaction_reviews (transaction_id, decision, reviewed_at) VALUES (?, 'discarded', ?)").run(discardedId, ts);
+
+    migrate();
+
+    const raw = Object.fromEntries(
+      (db.prepare("SELECT id, status FROM transactions").all() as Array<{ id: number; status: string }>).map((row) => [row.id, row.status])
+    );
+    expect(raw[pendingId]).toBe("confirmed");
+    expect(raw[discardedId]).toBe("confirmed");
+    const listed = Object.fromEntries(listTransactions().map((row) => [row.id, row.status]));
+    expect(listed[pendingId]).toBe("confirmed");
+    expect(listed[discardedId]).toBe("discarded");
   });
 
   it("fails closed with MigrationChecksumError when a recorded checksum drifts", () => {

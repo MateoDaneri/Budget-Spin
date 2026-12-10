@@ -139,7 +139,7 @@ function processMessage(message: ItauEmailInput, minorUnits: Map<string, number>
     txnDate: aviso.txnDateIso, description: aviso.merchant, currencyCode: aviso.currencyCode,
     amountMinor, cardNetwork: aviso.cardNetwork, cardLast4: aviso.cardLast4, paymentMethod: aviso.paymentMethod, isRefund: aviso.isRefund ?? false, isBillPayment: billPayment, counterpartyBank: aviso.counterpartyBank ?? null, counterpartyLast4: aviso.counterpartyLast4 ?? null,
     source: SOURCE, messageId: aviso.messageId, rawExcerpt: aviso.rawExcerpt,
-    kind: transfer ? "transfer_out" : "purchase", status: "pending",
+    kind: transfer ? "transfer_out" : "purchase",
     // Recorded and shown in both modes; in observe mode it never blocks,
     // quarantines or changes totals.
     senderAuth

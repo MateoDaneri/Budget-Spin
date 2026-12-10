@@ -70,7 +70,7 @@ describe("runItauIngest", () => {
     expect(summary).toEqual({ messagesSeen: 1, inserted: 1, skipped: 0 });
     const rows = listTransactions();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ amountMinor: 19900, currencyCode: "UYU", status: "pending" });
+    expect(rows[0]).toMatchObject({ amountMinor: 19900, currencyCode: "UYU", status: "confirmed" });
   });
 
   it("imports an Itaú Pagos payment as a bill payment and a card statement payment by date only", async () => {
@@ -107,7 +107,7 @@ describe("runItauIngest", () => {
     expect(retry).toMatchObject({ inserted: 1, skipped: 1 });
     const rows = listTransactions();
     expect(rows).toHaveLength(2);
-    expect(rows.every((row) => row.kind === "purchase" && row.currencyCode === "UYU" && row.amountMinor === 123456 && row.status === "pending")).toBe(true);
+    expect(rows.every((row) => row.kind === "purchase" && row.currencyCode === "UYU" && row.amountMinor === 123456 && row.status === "confirmed")).toBe(true);
   });
 
   it("retries a partially processed batch without advancing its cursor or duplicating the first message", async () => {
@@ -252,7 +252,7 @@ describe("sender authentication (MEJ-002, observation mode)", () => {
     return Object.fromEntries(rows.map((row) => [row.message_id, row.sender_auth]));
   }
 
-  it("stores pass, fail and none per imported notice, all still pending", async () => {
+  it("stores pass, fail and none per imported notice, all imported as confirmed", async () => {
     const summary = await runItauIngest({ fetcher: async () => batch([
       aviso({ messageId: "<auth-pass@example.test>", authenticationResults: [PASS] }),
       aviso({ messageId: "<auth-fail@example.test>", authenticationResults: [FAIL] }),
@@ -265,7 +265,7 @@ describe("sender authentication (MEJ-002, observation mode)", () => {
       "<auth-unaligned@example.test>": "fail", "<auth-none@example.test>": "none"
     });
     const rows = listTransactions();
-    expect(rows.every((row) => row.status === "pending")).toBe(true);
+    expect(rows.every((row) => row.status === "confirmed")).toBe(true);
     expect(rows.map((row) => row.senderAuth).sort()).toEqual(["fail", "fail", "none", "pass"]);
   });
 
@@ -286,7 +286,7 @@ describe("sender authentication (MEJ-002, observation mode)", () => {
   });
 
   it("keeps NULL for rows imported without a verdict (legacy rows)", () => {
-    insertImportedTransaction({ txnDate: "2026-06-01T12:00:00.000Z", description: "Legacy", currencyCode: "UYU", amountMinor: 100, source: "itau_email", messageId: "<legacy@example.test>", status: "pending" });
+    insertImportedTransaction({ txnDate: "2026-06-01T12:00:00.000Z", description: "Legacy", currencyCode: "UYU", amountMinor: 100, source: "itau_email", messageId: "<legacy@example.test>" });
     expect(storedVerdicts()).toEqual({ "<legacy@example.test>": null });
     expect(listTransactions()[0].senderAuth).toBeNull();
   });

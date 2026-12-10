@@ -51,7 +51,7 @@ Importación · autenticidad del origen · Prioridad media · Antes de activar l
   - La alineación es más estricta que la de DMARC relajado (sin lista de sufijos públicos): una firma de un subdominio del `From` no cuenta como alineada por sí sola, y un dominio de una sola etiqueta nunca se alinea.
   - Parser defensivo (`src/ingest/sender-auth.ts`, función pura): tope de 8 KB por encabezado y de 32 instancias, escáner lineal para comentarios y cadenas entre comillas, expresiones regulares fijas y acotadas.
   - No bloquea, no manda a cuarentena y no cambia totales: el gasto observado es el mismo con o sin veredicto.
-  - `/transactions` muestra *Sender check failed* (`fail`) o *Sender unverified* (`none`) por fila, y un contador *N pending unverified* en la cabecera. Nada para `pass` ni para filas antiguas.
+  - `/transactions` muestra *Sender check failed* (`fail`) o *Sender unverified* (`none`) por fila, y un contador *N unverified* en la cabecera para los avisos no descartados. Nada para `pass` ni para filas antiguas.
   - Tests: `tests/sender-auth.test.ts` (parser, alineación, selección del encabezado) y `tests/ingest-itau.test.ts` (veredicto guardado, encabezado inferior falsificado, gasto observado sin cambios).
   - Pendiente: revisar avisos reales, confirmar que el banco firma con un dominio alineado y decidir si se activa el modo de bloqueo (abajo).
 - **Implementado (modo de bloqueo opcional, integrado en `main` local, pendiente CI/despliegue):**

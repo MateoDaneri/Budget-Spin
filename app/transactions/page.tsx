@@ -39,7 +39,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
   const contacts = new Map(listContacts().map((contact) => [contact.last4, contact]));
   const fxDefaults = new Map([...currencies.keys()].filter((code) => code !== baseCode).map((code) => [code, latestExpenseFxRate(code)]));
   const error = errorMessage(params.error);
-  const unverifiedPending = transactions.filter((transaction) => transaction.status === "pending" && (transaction.senderAuth === "fail" || transaction.senderAuth === "none")).length;
+  const unverified = transactions.filter((transaction) => transaction.status !== "discarded" && (transaction.senderAuth === "fail" || transaction.senderAuth === "none")).length;
 
   return (
     <>
@@ -48,13 +48,12 @@ export default async function TransactionsPage({ searchParams }: Props) {
           <span className="eyebrow">Imported activity</span>
           <h1>Transactions</h1>
         </div>
-        {unverifiedPending > 0 ? <span className="status-pill status-warning">{unverifiedPending} pending unverified</span> : null}
+        {unverified > 0 ? <span className="status-pill status-warning">{unverified} unverified</span> : null}
       </section>
       {error ? <div className="alert" role="alert">{error}</div> : null}
       <section className="activity-overview" aria-label="Import overview">
         <div><span className="activity-icon" aria-hidden="true">↔</span><span><small>Import status</small><strong>{latestRun ? latestRun.status === "ok" ? "Last check completed" : "Last check failed" : "No checks yet"}</strong><small>{latestRun ? `${latestRun.finishedAt ?? "—"} · ${latestRun.inserted} imported` : "—"}</small></span></div>
         <div><span><small>Recent imports</small><strong>{transactions.length}</strong><small>Last 200</small></span></div>
-        <div><span><small>Pending review</small><strong>{transactions.filter((transaction) => transaction.status === "pending").length}</strong><small>To confirm</small></span></div>
       </section>
       <section className="panel activity-list">
         <div className="panel-header">
@@ -82,7 +81,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
                     <strong>{amount}</strong>
                   </div>
                   <div className="transaction-card-bottom">
-                    <span className="status-pill status-muted">{transaction.status}</span>
+                    {transaction.status === "discarded" ? <span className="status-pill status-muted">Discarded</span> : null}
                     {transaction.senderAuth && Object.hasOwn(SENDER_AUTH_LABELS, transaction.senderAuth) ? <span className="status-pill status-warning">{SENDER_AUTH_LABELS[transaction.senderAuth]}</span> : null}
                     {transaction.kind === "purchase" ? <ImportCategory source="transaction" id={transaction.id} categoryId={transaction.categoryId} categories={categories} /> : null}
                     <TransactionActions transaction={transaction} />
@@ -104,8 +103,9 @@ function TransactionActions({ transaction }: { transaction: ReturnType<typeof li
   return (
     <form action={reviewTransactionAction} className="inline-actions">
       <input type="hidden" name="id" value={transaction.id} />
-      {transaction.status !== "confirmed" ? <button className="button button-secondary" type="submit" name="decision" value="confirmed" aria-label={`Confirm ${transaction.description}`}>Confirm</button> : null}
-      {transaction.status !== "discarded" ? <button className="button button-danger" type="submit" name="decision" value="discarded" aria-label={`Discard ${transaction.description}`}>Discard</button> : null}
+      {transaction.status === "discarded"
+        ? <button className="button button-secondary" type="submit" name="decision" value="confirmed" aria-label={`Restore ${transaction.description}`}>Restore</button>
+        : <button className="button button-danger" type="submit" name="decision" value="discarded" aria-label={`Discard ${transaction.description}`}>Discard</button>}
     </form>
   );
 }
