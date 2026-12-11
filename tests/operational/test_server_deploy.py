@@ -586,8 +586,9 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertIn('StrictHostKeyChecking=yes', self.text)
         self.assertNotIn('StrictHostKeyChecking=no', self.text)
         self.assertNotIn('accept-new', self.text)
-        for secret in ('SSH_DEPLOY_KEY', 'DEPLOY_KNOWN_HOSTS', 'DEPLOY_HOST', 'DEPLOY_USER'):
+        for secret in ('SSH_DEPLOY_KEY', 'DEPLOY_KNOWN_HOSTS', 'DEPLOY_HOST', 'DEPLOY_USER', 'DEPLOY_PORT'):
             self.assertIn(f'secrets.{secret}', self.text)
+        self.assertIn('-p "$PORT"', self.text)
         self.assertNotIn('ssh-keyscan', self.text)
 
     def test_tag_validated_and_never_interpolated_into_run(self):

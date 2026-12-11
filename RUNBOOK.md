@@ -126,11 +126,11 @@ BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=<human-user>@$SERVER_TS_HOST BUDGETSP
    ```
    Verify that `ssh -i <ci-key> $DEPLOY_USER@$SERVER_TS_HOST bash` is rejected (exit `2`, no shell).
 3. **GHCR pull-only auth:** create a fine-grained GitHub PAT with **`read:packages` only** and run `docker login ghcr.io` as `$DEPLOY_USER` on the server.
-4. **Tailscale ephemeral access (`tag:ci-deploy`):** in the Tailscale admin policy, define `tag:ci-deploy` and an ACL rule allowing `tag:ci-deploy` **only** to `<server-tailscale-ip>:22` (TCP). Create a Tailscale OAuth client with **`auth_keys` (write)** scoped exclusively to `tag:ci-deploy`.
+4. **Tailscale ephemeral access (`tag:ci-deploy`):** in the Tailscale admin policy, define `tag:ci-deploy` and an ACL rule allowing `tag:ci-deploy` **only** to `<server-tailscale-ip>:<deploy-port>` (TCP; use a dedicated OpenSSH port such as `2222` when Tailscale SSH is enabled on port `22`, because Tailscale SSH bypasses `authorized_keys` forced commands). Create a Tailscale OAuth client with **`auth_keys` (write)** scoped exclusively to `tag:ci-deploy`.
 5. **GitHub environment & secrets:** in Settings → Environments → `production`, configure:
    - `SSH_DEPLOY_KEY` (private key matching step 2)
-   - `DEPLOY_KNOWN_HOSTS` (pinned server host key line, e.g. from `ssh-keyscan` verified out-of-band on the server — never TOFU in Actions)
-   - `DEPLOY_HOST` (server Tailscale IP) and `DEPLOY_USER`
+   - `DEPLOY_KNOWN_HOSTS` (pinned server host key line, e.g. `[<server-tailscale-ip>]:2222 ssh-ed25519 ...` when using a non-default port — verified out-of-band, never TOFU in Actions)
+   - `DEPLOY_HOST` (server Tailscale IP), `DEPLOY_USER`, and optional `DEPLOY_PORT` (defaults to `22`)
    - `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_SECRET` (from step 4)
 6. **Enable automatic CD:** set repository variable `BUDGETSPIN_CD_ENABLED=true` once steps 1–5 are verified.
 
