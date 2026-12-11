@@ -139,8 +139,9 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
     `main` in this repo, gated by `vars.BUDGETSPIN_CD_ENABLED == 'true'`,
     `permissions: contents: read`, `environment: production`,
     `concurrency: { group: deploy-production, cancel-in-progress: false }`,
-    native `openssh-client` with `StrictHostKeyChecking=yes` +
-    `DEPLOY_KNOWN_HOSTS` (no third-party actions, no TOFU).
+    ephemeral Tailscale join via SHA-pinned `tailscale/github-action` (OAuth
+    client scoped to `tag:ci-deploy`), and native `openssh-client` with
+    `StrictHostKeyChecking=yes` + `DEPLOY_KNOWN_HOSTS` (no checkout, no TOFU).
   - `scripts/deploy-prod.sh`: updated to pull-mode break-glass validating
     `BUDGETSPIN_TAG` (`^sha-[0-9a-f]{7,40}$`) and invoking `/opt/budgetspin/deploy.sh`
     (optional `BUDGETSPIN_NO_PULL=1`).
@@ -154,10 +155,11 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
     `restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 ...`.
   - Configure fine-grained PAT (**`read:packages` only**) on server for
     `docker login ghcr.io`.
-  - Configure GitHub `production` environment secrets (`SSH_DEPLOY_KEY`,
-    `DEPLOY_KNOWN_HOSTS`, `DEPLOY_HOST`, `DEPLOY_USER`), decide runner-to-server
-    network path (if server is Tailscale-only), and set
-    `vars.BUDGETSPIN_CD_ENABLED=true`.
+  - Configure Tailscale `tag:ci-deploy` ACL (`<server>:22` only) + OAuth client
+    (`auth_keys` write, `tag:ci-deploy`), GitHub `production` environment
+    secrets (`SSH_DEPLOY_KEY`, `DEPLOY_KNOWN_HOSTS`, `DEPLOY_HOST`,
+    `DEPLOY_USER`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_SECRET`), and
+    set `vars.BUDGETSPIN_CD_ENABLED=true`.
   - Verify end-to-end push-to-`main` deploy and confirm interactive SSH
     (`ssh $DEPLOY_USER@$SERVER_TS_HOST bash`) is rejected.
 - **Security:** if the CI secret leaks, the attacker can only trigger a deploy of
