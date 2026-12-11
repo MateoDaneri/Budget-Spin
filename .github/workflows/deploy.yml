@@ -122,13 +122,20 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
             echo "::error::DEPLOY_HOST / DEPLOY_USER not configured in the production environment"
             exit 1
           fi
+          PORT="${DEPLOY_PORT:-22}"
+          if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+            echo "::error::Invalid DEPLOY_PORT (expected 1..65535)"
+            exit 1
+          fi
           ssh -i "$RUNNER_TEMP/ssh/deploy_key" \
+            -p "$PORT" \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
