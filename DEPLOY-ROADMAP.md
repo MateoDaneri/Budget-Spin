@@ -4,9 +4,10 @@
 > sync rule in `CLAUDE.md`). From "SSH and pray" to a real production pipeline,
 > incrementally, OSS/free only, one phase per session, security integrated.
 
-**Progress: 4 / 9 phases live-verified (44%).** Started 2026-06-09. Phases 4–7
-repo automation, templates, operational tests, and runbook updates implemented
-2026-12-03 — pending one-time live server setup and rehearsals.
+**Progress: 5 / 9 phases live-verified (56%).** Started 2026-06-09. Phase 4 CD
+went live 2026-12-11 (along with live verification of Phase 6 backup + explicit
+migration); Phases 5, 6 (restore drill) and 7 are repo-ready, pending live
+rehearsal/setup.
 
 Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal) · ◌ future (not yet detailed).
 
@@ -113,63 +114,58 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
   on the `main` run · SBOM and JSON downloadable as artifacts · Security tab
   populated with SARIF.
 
-## ▶ Phase 4 — CD: CI triggers the deploy · repo ready (2026-12-03), pending live setup
+## ✅ Phase 4 — CD: CI triggers the deploy · done 2026-12-11
 *Human access ≠ machine access · blast radius per credential.*
 
-- **Implemented in repo (verified locally):**
-  - `scripts/server-deploy.sh` (installed on server as root-owned `0755`
-    `/opt/budgetspin/deploy.sh`): strict `^sha-[0-9a-f]{7,40}$` allowlist on
+- **Implemented & live-verified (2026-12-11):**
+  - `scripts/server-deploy.sh` installed on `<server>` as root-owned `0755`
+    `/opt/budgetspin/deploy.sh` inside sticky-bit `1770` (`root:deploy`)
+    `/opt/budgetspin`: strict `^sha-[0-9a-f]{7,40}$` allowlist on
     `$SSH_ORIGINAL_COMMAND` / `$1`, lockfile serialization, explicit
     `--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"` on every
     `docker compose` call, unified `BUDGETSPIN_IMAGE` + `BUDGETSPIN_TAG`
-    exports, backup → pull + immutable `sha256:...` image ID resolution
-    (`docker image inspect --format '{{.Id}}'`) → migrate →
-    `up -d --remove-orphans app` → bounded healthcheck → running container
-    `.Image` ID + `.Config.Image` verification → internal `GET /login` smoke
-    check, distinct exit codes (`2`–`9`), `deploy-history.log`. `--no-pull` is
-    local-only (rejected in SSH forced-command mode) and passes `--pull never`
-    to both `compose run` and `compose up` so Docker never contacts GHCR.
-  - `docker-compose.prod.yml`: pinned top-level `name: budget-spin` (matching
-    `budget-spin-app-1` regardless of checkout directory so duplicate
-    containers cannot spawn against `budgetspin-prod-data`) and switched `app`
-    from `build: .` to
+    exports, backup → pull + immutable `sha256:...` image ID resolution →
+    migrate → `up -d --remove-orphans app` → bounded healthcheck → running
+    container `.Image` ID + `.Config.Image` verification → internal
+    `GET /login` smoke check, distinct exit codes (`2`–`9`), `deploy-history.log`.
+    `--no-pull` is local-only (rejected in SSH forced-command mode) and passes
+    `--pull never` to both `compose run` and `compose up`.
+  - `docker-compose.prod.yml`: pinned top-level `name: budget-spin` and switched
+    `app` from `build: .` to
     `image: ${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}:${BUDGETSPIN_TAG:-latest}`
-    (server never builds).
+    (server never builds); hardened Compose scheduler sidecars (`ingest` and
+    `splitwise-ingest`) migrated off retired `activate-sync.py` containers and
+    smoke-tested over `budget-spin_ingest-internal` with `/etc/budgetspin/ingest-token`
+    (`0600`, RO mount).
   - `.github/workflows/deploy.yml`: `workflow_run` on successful `CI` push to
-    `main` in this repo, gated by `vars.BUDGETSPIN_CD_ENABLED == 'true'`,
-    `permissions: contents: read`, `environment: production`,
-    `concurrency: { group: deploy-production, cancel-in-progress: false }`,
-    ephemeral Tailscale join via SHA-pinned `tailscale/github-action` (OAuth
-    client scoped to `tag:ci-deploy`), and native `openssh-client` with
-    `StrictHostKeyChecking=yes` + `DEPLOY_KNOWN_HOSTS` (no checkout, no TOFU).
-  - `scripts/deploy-prod.sh`: updated to pull-mode break-glass validating
-    `BUDGETSPIN_TAG` (`^sha-[0-9a-f]{7,40}$`) and invoking `/opt/budgetspin/deploy.sh`
-    (optional `BUDGETSPIN_NO_PULL=1`).
-  - `tests/operational/test_server_deploy.py`: `sh -n` + stubbed-`docker`/
-    `ssh` end-to-end tests and structural checks for scripts, workflow, and
-    compose files.
-- **Pending live on server (one-time setup):**
-  - Create dedicated `deploy` user + install `scripts/server-deploy.sh` as
-    root-owned `0755` `/opt/budgetspin/deploy.sh` (not writable by `deploy`).
-  - Add restricted SSH key in `authorized_keys`:
-    `restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 ...`.
-  - Configure fine-grained PAT (**`read:packages` only**) on server for
-    `docker login ghcr.io`.
-  - Configure Tailscale `tag:ci-deploy` ACL (`<server>:22` only) + OAuth client
-    (`auth_keys` write, `tag:ci-deploy`), GitHub `production` environment
-    secrets (`SSH_DEPLOY_KEY`, `DEPLOY_KNOWN_HOSTS`, `DEPLOY_HOST`,
-    `DEPLOY_USER`, `TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_SECRET`), and
-    set `vars.BUDGETSPIN_CD_ENABLED=true`.
-  - Verify end-to-end push-to-`main` deploy and confirm interactive SSH
-    (`ssh $DEPLOY_USER@$SERVER_TS_HOST bash`) is rejected.
+    `main` in this repo (`vars.BUDGETSPIN_CD_ENABLED == 'true'`),
+    `permissions: contents: read`, `environment: production` (restricted to
+    protected branches), `concurrency: { group: deploy-production, cancel-in-progress: false }`,
+    ephemeral Tailscale join via SHA-pinned `tailscale/github-action@v4.4.0`
+    (OAuth client scoped to `tag:ci-deploy`, Tailscale ACL restricted to
+    `<server-tailscale-ip>:2222`), and native `openssh-client` with
+    `StrictHostKeyChecking=yes` + `DEPLOY_KNOWN_HOSTS` + optional `DEPLOY_PORT`
+    (no checkout, no TOFU).
+  - Dedicated `sshd-deploy.service` on `<server-tailscale-ip>:2222` (`AllowUsers deploy`,
+    `ForceCommand /opt/budgetspin/deploy.sh`, no TTY/forwarding/password) so
+    Tailscale SSH on port 22 stays untouched for human access without bypassing
+    `authorized_keys` forced commands (OBS-015).
+  - Dedicated `deploy` user (`docker` group, no `sudo`, locked password `*`),
+    `docker login ghcr.io` with `read:packages`-only PAT, `scripts/deploy-prod.sh`
+    pull-mode break-glass, and `tests/operational/test_server_deploy.py`.
+- **Verified live (2026-12-11):** CD run `48809618081` deployed
+  `ghcr.io/mateodaneri/budget-spin:sha-ef3db0b` end-to-end in 27s (pre-deploy
+  backup `integrity ok` → GHCR pull → explicit `migrate.mjs` Schema version 5 →
+  `budget-spin-app-1` `healthy` → `GET /login -> 200` → HTTPS through Traefik
+  `200`; `ingest` and `splitwise-ingest` sidecars `{"ok":true}`).
 - **Security:** if the CI secret leaks, the attacker can only trigger a deploy of
-  an image already published to GHCR — no shell, no `--no-pull`, no data read.
-  Blast radius proportional to each credential's function.
+  an image already published to GHCR — no shell, no `--no-pull`, no data read,
+  network path restricted to a single host/port over an ephemeral Tailscale node.
 - Files: `.github/workflows/deploy.yml`, `scripts/server-deploy.sh`,
   `scripts/deploy-prod.sh`, `docker-compose.prod.yml`,
   `tests/operational/test_server_deploy.py`.
 
-## ◻ Phase 5 — Instant rollback · repo ready (2026-12-03), pending live rehearsal
+## ▶ Phase 5 — Instant rollback · repo ready (2026-12-03), pending live rehearsal
 *Rollback as a rehearsed capability, not theory · MTTR.*
 
 - **Implemented in repo (verified locally):**
@@ -221,10 +217,14 @@ Legend: ✅ done · ▶ next (live cutover) · ◻ pending (live setup/rehearsal
     verification, and abort-before-`up` migration tests.
   - `RUNBOOK.md` / `RUNBOOK.html`: automatic pre-deploy backup restore steps
     and expand/contract migration guidance.
-- **Pending live on server:**
-  - Verify a live deploy creates the `0600` pre-deploy backup and runs the
-    separate `migrate.mjs` step cleanly, and rehearse restoring a backup into a
-    throwaway container/volume.
+- **Verified live (2026-12-11) & remaining rehearsal:**
+  - Live deploy `48809618081` verified the `0600` pre-deploy `VACUUM INTO` backup
+    (`integrity ok`), explicit one-shot `migrate.mjs` applying
+    `0005_confirm_pending_transactions` (Schema version 5), and abort-before-`up`
+    protection when earlier runs exited `3` (backup `EACCES`) and `5` (Docker
+    network pool exhausted) without disrupting the live container.
+  - Pending: rehearse restoring a pre-deploy backup into a throwaway
+    container/volume.
 - **Security:** a failed migration without a backup is data loss. The pre-deploy
   backup is the safety net for the one part that can't be rebuilt: the data.
 - Files: `docker-compose.prod.yml`, `scripts/server-deploy.sh`,
