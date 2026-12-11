@@ -145,3 +145,37 @@ Importación de correo · Itaú · Integridad de datos · Resuelto · 2026-11-14
 - **Esperado:** un reembolso resta del gasto en su fecha y no se empareja con Splitwise ni se vuelve recurrente.
 - **Resolución:** columna `is_refund` (desde el asunto), aporte negativo en el gasto observado, etiqueta "Refund" con monto negativo en `/transactions`, sin "Make recurring". Los 3 reembolsos ya importados se marcaron releyendo sus mails.
 - **Lección:** cuando un proveedor usa el mismo cuerpo para operaciones de signo opuesto, el signo vive en el asunto: clasificar por el asunto completo, no por una subcadena. Un parser tolerante que "acepta lo parecido" convierte un formato nuevo en un dato equivocado en vez de en una cuarentena.
+
+## OBS-014 — Capa `apt-get upgrade` cacheada en CI ocultaba parches Debian y rompía el gate de Trivy
+Fase 3/4 · CI / Supply chain · Integridad de artefacto · Resuelto · 2026-12-10 · `Dockerfile`, `.github/workflows/ci.yml` · `0eab94e`
+
+- **Contexto:** PR #90 sin cambios de dependencias pasó `lint`, `typecheck`, `vitest`, `gitleaks` y `osv-scanner`, pero falló en el gate de Trivy del job `image`.
+- **Síntoma:** Trivy reportó 0 CVEs en `node_modules` pero 10 hallazgos HIGH (2 CVEs corregidos upstream en Debian 12: `CVE-2026-53613` en `util-linux` y `CVE-2026-136270` en `glibc`), pese a que el stage runtime de `Dockerfile` ya ejecuta `apt-get update && apt-get upgrade -y`.
+- **Evidencia:** el log de BuildKit mostró que la instrucción `#17 [stage-1 3/12] RUN apt-get update && apt-get upgrade ...` se restauró en `0.7s` desde la caché GHA (`cache-from: type=gha`) de hacía 7 días, sin ejecutar `apt-get upgrade`.
+- **Causa raíz:** BuildKit cachea una capa `RUN` solo por el texto de la instrucción y su capa padre; con una base pinneada por digest y sin clave temporal, `apt-get upgrade` quedaba congelado en el estado de días atrás hasta que expirara la caché.
+- **Comportamiento esperado:** refrescar parches OS periódicamente sin perder la caché del builder (`npm ci`) y garantizando que el paso `Push image to GHCR` suba exactamente las mismas capas que Trivy acaba de escanear.
+- **Resolución:** se agregó `ARG OS_PATCH_DATE=0` justo antes del `RUN apt-get update && apt-get upgrade` en el stage runtime de `Dockerfile` y un paso `Compute OS patch date` (`date -u +%Y-%m-%d`) en `ci.yml` pasado como `build-args` idéntico a `Build image` y `Push image`. El siguiente run pasó Trivy con 0 CRITICAL/HIGH.
+- **Lección:** `RUN apt-get upgrade` detrás de caché remota de BuildKit da falsa sensación de parcheo; una clave de caché diaria compartida entre build+scan y push mantiene tanto la frescura de parches como la paridad bit-a-bit del artefacto escaneado.
+
+## OBS-015 — Tailscale SSH en puerto 22 saltea `authorized_keys` (`command=`) y `useradd -r` bloquea la cuenta `deploy`
+Fase 4 · CD · Menor privilegio / SSH · Resuelto · 2026-12-11 · `.github/workflows/deploy.yml`, `sshd-deploy.service` en `<server>` · `ef3db0b`
+
+- **Contexto:** activación live de CD automático desde GitHub Actions usando un nodo efímero de Tailscale (`tag:ci-deploy`) contra el usuario dedicado `deploy` con forced-command `/opt/budgetspin/deploy.sh`.
+- **Síntoma:** el primer intento (`run 48802415652`) conectó por Tailscale a `<server>:22` pero devolvió `tailscale: tailnet policy does not permit you to SSH to this node`. Al mover OpenSSH a un daemon dedicado en `:2222`, el segundo intento (`run 48805442055`) devolvió `Permission denied (publickey)`.
+- **Evidencia:** (1) `<server>` corría Tailscale SSH interceptando el puerto `22` en la IP de Tailscale (lo que ignora `sshd_config` y `~/.ssh/authorized_keys`, anulando `restrict,command=`). (2) `journalctl -u sshd-deploy` registró `User deploy not allowed because account is locked` porque `useradd -r` deja `!` en `/etc/shadow`.
+- **Causa raíz:** abrir Tailscale SSH en el puerto `22` para `tag:ci-deploy` habría otorgado shell libre como `deploy` (grupo `docker` = equivalente a root). Además, OpenSSH rechaza login por pubkey en cuentas marcadas como bloqueadas (`!`).
+- **Comportamiento esperado:** acceso humano intacto por Tailscale SSH en puerto `22`; acceso de máquina aislado en OpenSSH con doble forced-command, sin password ni shell.
+- **Resolución:** se creó un daemon dedicado `sshd-deploy.service` escuchando solo en `<server-tailscale-ip>:2222` (`AllowUsers deploy`, `ForceCommand /opt/budgetspin/deploy.sh`, sin TTY/forwarding/password), se agregó `DEPLOY_PORT` validado a `deploy.yml`, se acotó la ACL Tailscale de `tag:ci-deploy` únicamente a `:2222`, se pinneó `[<server-tailscale-ip>]:2222` en `DEPLOY_KNOWN_HOSTS`, y se desbloqueó la cuenta sin password con `usermod -p '*' deploy`.
+- **Lección:** nunca "arreglar" un bloqueo de Tailscale SSH abriendo una regla `ssh` para un usuario de CI con grupo `docker` si necesitás `ForceCommand`; Tailscale SSH solo intercepta el puerto `22`, así que un `sshd` mínimo en otro puerto interno conserva ambas fronteras. Y en Linux, `useradd -r` requiere `*` (no `!`) en `/etc/shadow` para aceptar pubkey SSH sin habilitar password.
+
+## OBS-016 — Primer deploy por CD falló en backup (`EACCES /app/data/backups`) y en creación de red Docker (`address pools fully subnetted`)
+Fase 4/6 · CD y Migraciones · Resiliencia / Permisos · Resuelto · 2026-12-11 · `<server>` (`budgetspin-prod-data`, redes Docker)
+
+- **Contexto:** primera ejecución live de `/opt/budgetspin/deploy.sh` desde GitHub Actions sobre un volumen `budgetspin-prod-data` previo a Phase 2 y un host con varias redes bridge acumuladas.
+- **Síntoma:** `run 48805949492` abortó con exit `3` (`EACCES: permission denied, mkdir '/app/data/backups'`). Tras crear `/app/data/backups`, `run 48807606520` y `run 48808174041` completaron backup + pull GHCR pero abortaron en `migrate` con exit `5` (`failed to create network budget-spin_ingest-internal: all predefined address pools have been fully subnetted`).
+- **Evidencia:** `/app/data` en el volumen histórico seguía con dueño `root:root` `0755` mientras el contenedor corre como `node` (uid `1000`); y `docker network ls` mostró 31 redes bridge en el host, incluyendo 11 redes de laboratorios sin contenedores conectados.
+- **Causa raíz:** (1) Docker no re-aplica el `chown` del `Dockerfile` sobre volúmenes nombrados preexistentes. (2) El pool por defecto de Docker alcanza su tope (~31 redes bridge) cuando se acumulan redes de laboratorios sin uso.
+- **Comportamiento esperado:** `/opt/budgetspin/deploy.sh` debe crear el backup pre-deploy, levantar la red `ingest-internal` para `migrate.mjs` y recrear `app` solo si todo lo anterior pasó; ante fallo, dejar la versión anterior intacta.
+- **Resolución:** se creó `/app/data/backups` (`1000:1000`, `0700`) y se ajustó el dueño de `/app/data` a `node:node`, se retiraron los schedulers viejos + `budgetspin-ingest-internal` y quirúrgicamente las 11 redes de laboratorio sin contenedores. El siguiente run (`48809618081`) completó el deploy completo en 27s (backup ok → pull → `migrate.mjs` Schema v5 → `healthy` → `GET /login 200`).
+- **Lección:** los exit codes diferenciados y el diseño abort-before-`up` de `server-deploy.sh` funcionaron exactamente como se diseñó: en los tres fallos previos el servicio en producción siguió arriba sin pérdida de datos ni estado a medias.
+

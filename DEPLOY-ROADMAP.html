@@ -356,8 +356,8 @@
         integrado en cada paso, no como sección aparte.
       </p>
       <div class="progress-wrap">
-        <div class="progress-label"><span>Progreso</span><span>4 / 9 fases verificadas en vivo · F4–F7 listas en repo (2026-12-03)</span></div>
-        <div class="progress-track"><div class="progress-fill" style="width: 44%;"></div></div>
+        <div class="progress-label"><span>Progreso</span><span>5 / 9 fases verificadas en vivo · F4 live (2026-12-11) · F5–F7 listas en repo</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width: 56%;"></div></div>
       </div>
     </div>
   </section>
@@ -557,59 +557,52 @@
       </div>
     </details>
 
-    <details class="phase current" open>
+    <details class="phase done">
       <summary>
         <span class="phase-num">4</span>
         <span class="phase-title">
           <h2>CD: el deploy lo dispara CI</h2>
           <p class="concept">Acceso humano ≠ acceso de máquina · blast radius por credencial</p>
         </span>
-        <span class="badge current">Repo listo · falta setup en server</span>
+        <span class="badge done">Hecha · 2026-12-11</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
           <div>
-            <h3>Implementado en repo (2026-12-03 · verificado local)</h3>
+            <h3>Implementado y verificado en vivo (2026-12-11)</h3>
             <ul>
-              <li><code>scripts/server-deploy.sh</code> (para instalar en server como <code>/opt/budgetspin/deploy.sh</code>, dueño <code>root</code>, modo <code>0755</code>): allowlist estricto <code>^sha-[0-9a-f]{7,40}$</code> sobre <code>SSH_ORIGINAL_COMMAND</code> / <code>$1</code>, lock de concurrencia, <code>--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"</code> en toda llamada a <code>docker compose</code>, export unificado de <code>BUDGETSPIN_IMAGE</code> + <code>BUDGETSPIN_TAG</code>, backup → pull + resolución del ID inmutable <code>sha256:…</code> (<code>docker image inspect --format '{{.Id}}'</code>) → migración → <code>up -d --remove-orphans app</code> → espera de healthcheck acotada → verificación del ID <code>.Image</code> (y <code>.Config.Image</code>) corriendo → smoke <code>GET /login</code>, exit codes diferenciados (<code>2</code>–<code>9</code>), <code>deploy-history.log</code>. <code>--no-pull</code> solo local (rechazado en modo SSH) y pasa <code>--pull never</code> tanto a <code>compose run</code> como a <code>compose up</code> para no contactar GHCR.</li>
-              <li><code>docker-compose.prod.yml</code>: <code>name: budget-spin</code> pinneado a nivel raíz (preserva <code>budget-spin-app-1</code> sin importar el directorio de checkout y evita contenedores duplicados contra <code>budgetspin-prod-data</code>) y <code>app</code> pasa de <code>build: .</code> a <code>image: ${BUDGETSPIN_IMAGE:-ghcr.io/mateodaneri/budget-spin}:${BUDGETSPIN_TAG:-latest}</code> (el server nunca buildea).</li>
-              <li><code>.github/workflows/deploy.yml</code>: <code>workflow_run</code> tras <code>CI</code> exitoso en push a <code>main</code> de este repo, detrás de <code>vars.BUDGETSPIN_CD_ENABLED == 'true'</code>, <code>permissions: contents: read</code>, <code>environment: production</code>, <code>concurrency: { group: deploy-production, cancel-in-progress: false }</code>, unión efímera a Tailscale vía <code>tailscale/github-action</code> pinneada por SHA (OAuth acotado a <code>tag:ci-deploy</code>) y <code>openssh-client</code> nativo con <code>StrictHostKeyChecking=yes</code> + <code>DEPLOY_KNOWN_HOSTS</code> (sin checkout, cero TOFU).</li>
-              <li><code>scripts/deploy-prod.sh</code>: actualizado a modo pull (break-glass) validando <code>BUDGETSPIN_TAG</code> (<code>^sha-[0-9a-f]{7,40}$</code>) e invocando <code>/opt/budgetspin/deploy.sh</code> (opcional <code>BUDGETSPIN_NO_PULL=1</code>).</li>
-              <li><code>tests/operational/test_server_deploy.py</code>: <code>sh -n</code> + tests end-to-end con <code>docker</code>/<code>ssh</code> stubbeados y checks estructurales de scripts, workflow y compose.</li>
-            </ul>
-            <h3>Pendiente en vivo (setup único en servidor)</h3>
-            <ul>
-              <li>Crear usuario <code>deploy</code> dedicado e instalar <code>scripts/server-deploy.sh</code> como <code>/opt/budgetspin/deploy.sh</code> (root-owned <code>0755</code>, no escribible por <code>deploy</code>).</li>
-              <li>Agregar llave SSH restringida en <code>authorized_keys</code>: <code>restrict,command="/opt/budgetspin/deploy.sh" ssh-ed25519 …</code>.</li>
-              <li>Configurar PAT fine-grained (<strong>solo <code>read:packages</code></strong>) en el server para <code>docker login ghcr.io</code>.</li>
-              <li>Configurar en Tailscale <code>tag:ci-deploy</code> con ACL solo a <code>&lt;server&gt;:22</code> + OAuth client (<code>auth_keys</code> write), cargar secrets del environment <code>production</code> en GitHub (<code>SSH_DEPLOY_KEY</code>, <code>DEPLOY_KNOWN_HOSTS</code>, <code>DEPLOY_HOST</code>, <code>DEPLOY_USER</code>, <code>TAILSCALE_OAUTH_CLIENT_ID</code>, <code>TAILSCALE_OAUTH_SECRET</code>) y activar <code>vars.BUDGETSPIN_CD_ENABLED=true</code>.</li>
+              <li><code>scripts/server-deploy.sh</code> instalado en <code>&lt;server&gt;</code> como <code>/opt/budgetspin/deploy.sh</code> (<code>root:root</code> <code>0755</code>) dentro de <code>/opt/budgetspin</code> con sticky bit (<code>1770</code> <code>root:deploy</code>): allowlist estricto <code>^sha-[0-9a-f]{7,40}$</code>, lock de concurrencia, <code>--project-name budget-spin</code>, backup → pull + verificación de ID inmutable <code>sha256:…</code> → migración → <code>up -d --remove-orphans app</code> → healthcheck → smoke <code>GET /login</code>, exit codes <code>2</code>–<code>9</code>, <code>--no-pull</code> solo local.</li>
+              <li><code>docker-compose.prod.yml</code>: <code>name: budget-spin</code> pinneado y <code>app</code> corre desde GHCR (el server nunca buildea); los sidecars endurecidos <code>ingest</code> y <code>splitwise-ingest</code> reemplazaron los viejos contenedores de <code>activate-sync.py</code> sobre <code>budget-spin_ingest-internal</code> con <code>/etc/budgetspin/ingest-token</code> (<code>0600</code>, RO).</li>
+              <li><code>.github/workflows/deploy.yml</code>: <code>workflow_run</code> tras <code>CI</code> exitoso en push a <code>main</code> (<code>vars.BUDGETSPIN_CD_ENABLED == 'true'</code>), <code>permissions: contents: read</code>, environment <code>production</code> restringido a ramas protegidas, <code>concurrency: { group: deploy-production, cancel-in-progress: false }</code>, unión efímera a Tailscale vía <code>tailscale/github-action@v4.4.0</code> pinneada por SHA (OAuth <code>tag:ci-deploy</code>, ACL solo a <code>&lt;server-tailscale-ip&gt;:2222</code>) y <code>openssh-client</code> con <code>StrictHostKeyChecking=yes</code> + <code>DEPLOY_KNOWN_HOSTS</code> + <code>DEPLOY_PORT</code> opcional (sin checkout, cero TOFU).</li>
+              <li>Servicio aislado <code>sshd-deploy.service</code> en <code>&lt;server-tailscale-ip&gt;:2222</code> (<code>AllowUsers deploy</code>, <code>ForceCommand /opt/budgetspin/deploy.sh</code>, sin TTY/forwarding/password) para no interferir con Tailscale SSH en el puerto 22 ni saltear <code>authorized_keys</code> (<a href="BITACORA-OBSTACULOS.html#obs-015">OBS-015</a>).</li>
+              <li>Usuario dedicado <code>deploy</code> (grupo <code>docker</code>, sin <code>sudo</code>, password deshabilitado <code>*</code>), <code>docker login ghcr.io</code> con PAT solo <code>read:packages</code>, <code>scripts/deploy-prod.sh</code> break-glass y <code>tests/operational/test_server_deploy.py</code>.</li>
             </ul>
             <div class="callout security">
               <strong>Ángulo de seguridad</strong>
               Si el secret de CI se filtra, el atacante solo puede disparar un deploy de una imagen ya publicada en GHCR —
-              sin shell, sin <code>--no-pull</code> y sin lectura de datos. Blast radius proporcional a la función de cada credencial.
+              sin shell, sin <code>--no-pull</code>, sin lectura de datos y limitado por ACL Tailscale a un solo host y puerto desde un nodo efímero.
             </div>
           </div>
           <div>
             <h3>Archivos</h3>
             <div class="chips"><span class="chip">.github/workflows/deploy.yml</span><span class="chip">scripts/server-deploy.sh</span><span class="chip">scripts/deploy-prod.sh</span><span class="chip">docker-compose.prod.yml</span><span class="chip">tests/operational/test_server_deploy.py</span></div>
             <div class="verify">
-              <strong>Verificación</strong>
-              Local: <code>sh -n</code> + suite operacional en verde. En vivo (pendiente): push a <code>main</code> → deploy end-to-end solo · <code>ssh $DEPLOY_USER@$SERVER_TS_HOST bash</code> rechazado.
+              <strong>Verificado en vivo (2026-12-11)</strong>
+              Run CD <code>48809618081</code> desplegó <code>sha-ef3db0b</code> en 27s: backup <code>VACUUM INTO</code> ok → pull GHCR → <code>migrate.mjs</code> Schema v5 → <code>budget-spin-app-1</code> <code>healthy</code> → <code>GET /login 200</code> → HTTPS Traefik <code>200</code> · sidecars <code>ingest</code> y <code>splitwise-ingest</code> verificados con <code>{"ok":true}</code>.
             </div>
           </div>
         </div>
       </div>
     </details>
 
-    <details class="phase pending">
+    <details class="phase current" open>
       <summary>
         <span class="phase-num">5</span>
         <span class="phase-title">
           <h2>Rollback instantáneo</h2>
           <p class="concept">Rollback como capacidad ensayada, no teoría · MTTR</p>
         </span>
-        <span class="badge pending">Repo listo · falta ensayo en vivo</span>
+        <span class="badge current">Repo listo · falta ensayo en vivo</span>
       </summary>
       <div class="phase-body">
         <div class="phase-grid">
@@ -660,9 +653,10 @@
               <li><code>tests/operational/test_server_deploy.py</code>: pruebas reales con <code>node:sqlite</code> (modo <code>0600</code>, cabecera SQLite, pruning de retención, seguridad ante colisiones en el mismo segundo tanto en error como en éxito, primer deploy vacío, abort y limpieza de temporales ante DB corrupta) + pruebas de <code>--project-name</code>, <code>--pull never</code>, verificación del ID inmutable <code>.Image</code> y abort antes de <code>up</code> ante migración fallida.</li>
               <li><code>RUNBOOK.html</code> / <code>RUNBOOK.md</code>: restore de backups pre-deploy y guía expand/contract.</li>
             </ul>
-            <h3>Pendiente en vivo</h3>
+            <h3>Verificado en vivo (2026-12-11) y pendiente</h3>
             <ul>
-              <li>Verificar en un deploy real que el backup <code>0600</code> y el paso separado <code>migrate.mjs</code> corren bien, y ensayar un restore sobre un volumen/contenedor descartable.</li>
+              <li>Deploy real <code>48809618081</code> verificó el backup pre-deploy <code>VACUUM INTO</code> (<code>0600</code>, <code>integrity ok</code>), el paso explícito <code>migrate.mjs</code> aplicando <code>0005_confirm_pending_transactions</code> (Schema v5) y el abort antes de <code>up -d</code> ante errores reales de backup (exit <code>3</code>) y red Docker (exit <code>5</code>) sin bajar la app.</li>
+              <li>Pendiente: ensayar un restore de backup sobre un volumen/contenedor descartable.</li>
             </ul>
             <div class="callout security">
               <strong>Ángulo de seguridad</strong>
@@ -675,7 +669,7 @@
             <div class="chips"><span class="chip">docker-compose.prod.yml</span><span class="chip">scripts/server-deploy.sh</span><span class="chip">tests/operational/test_server_deploy.py</span><span class="chip">RUNBOOK.html</span><span class="chip">RUNBOOK.md</span></div>
             <div class="verify">
               <strong>Verificación</strong>
-              Local: backup <code>VACUUM INTO</code> + retención + orden de pasos probados en verde. En vivo (pendiente): backup visible antes de cada deploy y paso de migración en el log real.
+              Backup <code>VACUUM INTO</code> + paso explícito <code>migrate.mjs</code> + abort-before-<code>up</code> verificados en vivo el 2026-12-11 (<code>run 48809618081</code>). Pendiente: ensayo de restore en volumen descartable.
             </div>
           </div>
         </div>
