@@ -597,11 +597,15 @@ class DeployWorkflowTests(unittest.TestCase):
         for block in run_blocks:
             self.assertNotIn('${{', block)
 
-    def test_actions_pinned_to_sha_from_ci(self):
-        ci = CI_WORKFLOW.read_text()
-        for ref in re.findall(r'uses:\s*(\S+)', self.text):
-            self.assertRegex(ref, r'@[0-9a-f]{40}$')
-            self.assertIn(ref, ci)
+    def test_actions_pinned_to_sha_and_tailscale_ephemeral_oauth(self):
+        refs = re.findall(r'uses:\s*(\S+)', self.text)
+        self.assertEqual(len(refs), 1)
+        self.assertRegex(refs[0], r'^tailscale/github-action@[0-9a-f]{40}$')
+        self.assertIn('oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}', self.text)
+        self.assertIn('oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}', self.text)
+        self.assertIn('tags: tag:ci-deploy', self.text)
+        self.assertNotIn('authkey:', self.text)
+        self.assertNotIn('actions/checkout', self.text)
 
 
 if __name__ == '__main__':

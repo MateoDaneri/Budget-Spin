@@ -81,7 +81,7 @@ curl -k -I https://budget-spin.ts.local/login    # or http:// if TRAEFIK_TLS=fal
 1. Push / merge a PR to `main`.
 2. `.github/workflows/ci.yml` runs `checks`, `secrets-scan`, `dependency-scan`, then `image` (amd64 build → Trivy SARIF/JSON + SBOM + Trivy gate → push `ghcr.io/mateodaneri/budget-spin:sha-<7hex>` and `:latest`).
 3. `.github/workflows/deploy.yml` triggers via `workflow_run` on successful `CI` for a `push` to `main` in this repository, gated by repository variable `BUDGETSPIN_CD_ENABLED == 'true'`.
-4. The `deploy` job (`permissions: contents: read`, `environment: production`, `concurrency: deploy-production` with `cancel-in-progress: false`, zero third-party actions) connects over native `openssh-client` with `StrictHostKeyChecking=yes` + pinned `DEPLOY_KNOWN_HOSTS` and passes only `sha-<7hex>` to the server's forced command `/opt/budgetspin/deploy.sh`.
+4. The `deploy` job (`permissions: contents: read`, `environment: production`, `concurrency: deploy-production` with `cancel-in-progress: false`, no repo checkout) joins the tailnet ephemerally via SHA-pinned `tailscale/github-action` (OAuth client scoped to `tag:ci-deploy`), connects over native `openssh-client` with `StrictHostKeyChecking=yes` + pinned `DEPLOY_KNOWN_HOSTS`, and passes only `sha-<7hex>` to the server's forced command `/opt/budgetspin/deploy.sh`.
 
 ### Server-side deploy sequence (`scripts/server-deploy.sh`)
 Every deploy — CI or break-glass — runs the exact same script (`/opt/budgetspin/deploy.sh`), passing `--project-name "${BUDGETSPIN_COMPOSE_PROJECT:-budget-spin}"` (matching top-level `name: budget-spin` in `docker-compose.prod.yml` so any checkout path targets the same `budget-spin-app-1` container and never spawns a duplicate against `budgetspin-prod-data`) and exporting `BUDGETSPIN_IMAGE` + `BUDGETSPIN_TAG`:
@@ -126,11 +126,12 @@ BUDGETSPIN_NO_PULL=1 BUDGETSPIN_SSH_TARGET=<human-user>@$SERVER_TS_HOST BUDGETSP
    ```
    Verify that `ssh -i <ci-key> $DEPLOY_USER@$SERVER_TS_HOST bash` is rejected (exit `2`, no shell).
 3. **GHCR pull-only auth:** create a fine-grained GitHub PAT with **`read:packages` only** and run `docker login ghcr.io` as `$DEPLOY_USER` on the server.
-4. **GitHub environment & secrets:** in Settings → Environments → `production`, configure:
+4. **Tailscale ephemeral access (`tag:ci-deploy`):** in the Tailscale admin policy, define `tag:ci-deploy` and an ACL rule allowing `tag:ci-deploy` **only** to `<server-tailscale-ip>:22` (TCP). Create a Tailscale OAuth client with **`auth_keys` (write)** scoped exclusively to `tag:ci-deploy`.
+5. **GitHub environment & secrets:** in Settings → Environments → `production`, configure:
    - `SSH_DEPLOY_KEY` (private key matching step 2)
    - `DEPLOY_KNOWN_HOSTS` (pinned server host key line, e.g. from `ssh-keyscan` verified out-of-band on the server — never TOFU in Actions)
-   - `DEPLOY_HOST` and `DEPLOY_USER`
-5. **Network path decision:** GitHub-hosted `ubuntu-latest` runners must reach `DEPLOY_HOST` over SSH. If the server is only reachable inside a private Tailscale tailnet, decide and wire that path (e.g. an ephemeral Tailscale connection or self-hosted runner) before enabling auto-CD. Until then, keep `BUDGETSPIN_CD_ENABLED` unset/false and deploy via `scripts/deploy-prod.sh` over Tailscale.
+   - `DEPLOY_HOST` (server Tailscale IP) and `DEPLOY_USER`
+   - `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_SECRET` (from step 4)
 6. **Enable automatic CD:** set repository variable `BUDGETSPIN_CD_ENABLED=true` once steps 1–5 are verified.
 
 ## CI image gate and accepted risks

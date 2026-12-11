@@ -9,18 +9,19 @@
 #     (Phase 5). Not gated by the variable on purpose: rollback must work even
 #     while automatic CD is switched off during an incident.
 #
-# No third-party actions and no checkout: the job only needs ssh, which the
-# runner already has. Zero extra supply-chain surface, no repo code executed.
+# Minimal third-party surface and no checkout: the job only joins the tailnet
+# via the official SHA-pinned `tailscale/github-action` (ephemeral node with
+# OAuth scoped to `tag:ci-deploy`) and runs native `openssh-client`. No repo
+# code is checked out or executed.
 #
 # The CI key can do exactly one thing: on the server, authorized_keys forces
 # `command="/opt/budgetspin/deploy.sh"` (restrict), which accepts only a
 # sha-<hex> tag. A leaked key can redeploy an image that is already in GHCR,
 # nothing else: no shell, no data read.
 #
-# Network path: GitHub-hosted runners must be able to reach DEPLOY_HOST on SSH.
-# If the server is only reachable inside a private network (e.g. a tailnet),
-# that path is a one-time server-side decision documented in RUNBOOK.md
-# ("CD: one-time server setup"); it is not solved by this file.
+# Network path: Tailscale ACLs restrict `tag:ci-deploy` to SSH (TCP 22) on the
+# single target server; the action's post step logs out and removes the
+# ephemeral node at the end of the job.
 
 name: Deploy
 
@@ -87,6 +88,16 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Deploying $TAG"
+
+      # Ephemeral Tailscale join via OAuth client scoped to `tag:ci-deploy`.
+      # Tailscale ACLs restrict `tag:ci-deploy` to SSH (TCP 22) on the deploy
+      # host; the action logs out in its post step and destroys the node.
+      - name: Connect to Tailscale (ephemeral)
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}
+          tags: tag:ci-deploy
 
       - name: Configure SSH (pinned host key)
         env:
