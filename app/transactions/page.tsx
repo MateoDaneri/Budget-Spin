@@ -68,7 +68,11 @@ export default async function TransactionsPage({ searchParams }: Props) {
               const amount = transaction.isRefund ? `−${formatted}` : formatted;
               const kind = transaction.isRefund ? "Refund" : transaction.isBillPayment ? "Itaú Pagos" : transaction.kind === "purchase" ? "Purchase" : transaction.kind === "transfer_out" ? "Transfer sent" : "Transfer received";
               return (
-                <article className="transaction-card" key={transaction.id}>
+                <article
+                  className="transaction-card"
+                  data-sender-auth={transaction.senderAuth ?? undefined}
+                  key={transaction.id}
+                >
                   <div className="transaction-card-top">
                     <div>
                       <strong>{transaction.description}</strong>
@@ -82,7 +86,11 @@ export default async function TransactionsPage({ searchParams }: Props) {
                   </div>
                   <div className="transaction-card-bottom">
                     {transaction.status === "discarded" ? <span className="status-pill status-muted">Discarded</span> : null}
-                    {transaction.senderAuth && Object.hasOwn(SENDER_AUTH_LABELS, transaction.senderAuth) ? <span className="status-pill status-warning">{SENDER_AUTH_LABELS[transaction.senderAuth]}</span> : null}
+                    {transaction.senderAuth && Object.hasOwn(SENDER_AUTH_LABELS, transaction.senderAuth) ? (
+                      <span className={`status-pill ${transaction.senderAuth === "fail" ? "status-danger" : "status-warning"}`}>
+                        {SENDER_AUTH_LABELS[transaction.senderAuth]}
+                      </span>
+                    ) : null}
                     {transaction.kind === "purchase" ? <ImportCategory source="transaction" id={transaction.id} categoryId={transaction.categoryId} categories={categories} /> : null}
                     <TransactionActions transaction={transaction} />
                     <ContactEditor transaction={transaction} contact={transaction.counterpartyLast4 ? contacts.get(transaction.counterpartyLast4) : undefined} />

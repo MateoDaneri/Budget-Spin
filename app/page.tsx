@@ -86,6 +86,10 @@ export default async function DashboardPage({ searchParams }: Props) {
     trend.map((item) => item.netBaseMinor),
     netRange
   );
+  const committedNetArea = areaPoints(
+    trend.map((item) => item.netBaseMinor),
+    netRange
+  );
   const optionalNetPoints = linePoints(
     trend.map((item) => item.netWithOptionalBaseMinor),
     netRange
@@ -236,7 +240,14 @@ export default async function DashboardPage({ searchParams }: Props) {
               <MoneyStack values={formatDisplayMoneyFromUyu({ amountMinor: netRange.max, context: displayMoneyContext })} />
             </div>
             <svg className="line-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Net trend chart. Values in the six-month table below.">
+              <defs>
+                <linearGradient id="netTrendArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.26" />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
               <line className="chart-zero-line" x1="0" x2="100" y1={lineY(0, netRange)} y2={lineY(0, netRange)} />
+              {committedNetArea ? <polygon className="chart-area" points={committedNetArea} fill="url(#netTrendArea)" /> : null}
               <polyline className="chart-line chart-line-committed" points={committedNetPoints} />
               <polyline strokeDasharray="3 2" className="chart-line chart-line-optional" points={optionalNetPoints} />
               {trend.map((item, index) => (
@@ -626,6 +637,16 @@ function lineY(value: number, range: ChartRange) {
 
 function linePoints(values: number[], range: ChartRange) {
   return values.map((value, index) => `${lineX(index, values.length)},${lineY(value, range)}`).join(" ");
+}
+
+function areaPoints(values: number[], range: ChartRange) {
+  if (values.length < 2) {
+    return "";
+  }
+  const baseY = 92;
+  const firstX = lineX(0, values.length);
+  const lastX = lineX(values.length - 1, values.length);
+  return `${firstX},${baseY} ${linePoints(values, range)} ${lastX},${baseY}`;
 }
 
 function barHeight(amountMinor: number, maxAmountMinor: number) {
