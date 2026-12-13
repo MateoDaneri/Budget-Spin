@@ -3,6 +3,7 @@ import { legacyColumnConvergence } from "./0002_legacy_column_convergence";
 import { paymentMethodBackfill } from "./0003_payment_method_backfill";
 import { paymentProfilesMigration } from "./0004_payment_profiles";
 import { confirmPendingTransactionsMigration } from "./0005_confirm_pending_transactions";
+import { receiptLinksMigration } from "./0006_receipt_links";
 import type { Migration } from "./types";
 
 /**
@@ -15,7 +16,8 @@ export const MIGRATIONS: readonly Migration[] = [
   legacyColumnConvergence,
   paymentMethodBackfill,
   paymentProfilesMigration,
-  confirmPendingTransactionsMigration
+  confirmPendingTransactionsMigration,
+  receiptLinksMigration
 ];
 
 export type { Migration } from "./types";

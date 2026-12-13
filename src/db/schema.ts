@@ -504,6 +504,23 @@ export const billPaymentLinks = sqliteTable(
   ]
 );
 
+export const billReceiptLinks = sqliteTable(
+  "bill_receipt_links",
+  {
+    billId: integer("bill_id").notNull(),
+    month: text("month").notNull(),
+    transactionId: integer("transaction_id").notNull().unique().references(() => transactions.id),
+    linkedAt: text("linked_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.billId, table.month] }),
+    foreignKey({
+      columns: [table.billId, table.month],
+      foreignColumns: [billPayments.billId, billPayments.month]
+    }).onDelete("cascade")
+  ]
+);
+
 /** Migration ledger, owned by src/db/migrator.ts. `checksum` is NULL for rows written before it existed. */
 export const schemaMigrations = sqliteTable("schema_migrations", {
   name: text("name").primaryKey(),

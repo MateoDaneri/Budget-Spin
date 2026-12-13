@@ -1,0 +1,24 @@
+{
+  "endpoint": "https://budget-spin.ts.local/api/ingest/receipts",
+  "expectedHostIp": "100.64.0.10",
+  "caCertPath": "~/.config/budgetspin-receipts/ca.crt",
+  "tokenFile": "~/.config/budgetspin-receipts/bearer-token",
+  "hmacSecretFile": "~/.config/budgetspin-receipts/hmac-secret",
+  "sinceDate": "2026-01-01",
+  "watchDirs": [
+    "~/Documents/Receipts/Utilities",
+    "~/Documents/Receipts/Taxes"
+  ],
+  "extractorBin": "~/.local/bin/budgetspin-pdf-extract",
+  "stateDir": "~/.local/state/budgetspin-receipts",
+  "services": {
+    "EXAMPLE SERVICE": {
+      "billName": "Example Utility",
+      "billMonthOffset": 0
+    },
+    "Pago DGI": {
+      "billName": "Tax Authority",
+      "billMonthOffset": -1
+    }
+  }
+}

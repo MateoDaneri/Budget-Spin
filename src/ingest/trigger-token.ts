@@ -2,18 +2,15 @@ import { constants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
 /**
- * Bearer token for the scheduler trigger routes (`/api/ingest/itau`,
- * `/api/ingest/splitwise`), separate from the session secret.
- *
- * Source of truth: the private file {@link TRIGGER_TOKEN_FILE} in the data
- * volume, staged by `scripts/install-ingest-token.py` together with the host
- * file the Compose sidecars mount read-only. Both hold the same value.
- *
- * `INGEST_TOKEN` in the environment still takes precedence (tests and older
- * installs). The installer refuses to run while it is set: a variable that
- * differs from the file would make every sidecar call answer 401.
+ * Bearer tokens for the ingest routes, separate from the session secret:
+ * - `/api/ingest/itau` and `/api/ingest/splitwise` use {@link TRIGGER_TOKEN_FILE}
+ *   (override: `INGEST_TOKEN`).
+ * - `/api/ingest/receipts` uses {@link RECEIPT_INGEST_TOKEN_FILE}
+ *   (override: `RECEIPT_INGEST_TOKEN`), isolated from the scheduler token so a
+ *   workstation token leak cannot trigger IMAP or Splitwise passes.
  */
 export const TRIGGER_TOKEN_FILE = "/app/data/ingest-token";
+export const RECEIPT_INGEST_TOKEN_FILE = "/app/data/receipt-ingest-token";
 export const MAX_TOKEN_FILE_BYTES = 512;
 
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{32,256}$/;
@@ -26,26 +23,18 @@ export function isValidTriggerToken(token: string): boolean {
 }
 
 /**
- * Returns the configured token, `undefined` when none is configured (no
- * variable and no file), or throws when one is configured but unusable: an
- * invalid or oversized value, a file that is not an owner-only regular file
- * (`mode & 0o077 === 0`, recommended `0600`), or a symlink.
- * Callers map both `undefined` and a throw to 503.
+ * Reads and validates a private token file fail-closed: refuses symlinks
+ * (`O_NOFOLLOW`), FIFOs (`O_NONBLOCK`), non-regular files, group/world-accessible
+ * permissions (`mode & 0o077 !== 0`), files exceeding {@link MAX_TOKEN_FILE_BYTES},
+ * and tokens failing {@link isValidTriggerToken}. Returns `undefined` on `ENOENT`.
  */
-export async function triggerToken(file: string = TRIGGER_TOKEN_FILE): Promise<string | undefined> {
-  const configured = process.env.INGEST_TOKEN;
-  if (configured) {
-    // Never fall back to the file when the variable is invalid, so a
-    // misconfiguration is visible instead of silently changing source.
-    if (!isValidTriggerToken(configured)) throw new Error("Invalid trigger credential.");
-    return configured;
-  }
+export async function readPrivateTokenFile(file: string): Promise<string | undefined> {
   let handle: FileHandle;
   try {
     // O_NOFOLLOW: a symlink is refused rather than followed. The checks run on
     // the opened descriptor, so the file cannot be swapped between check and read.
     // O_NONBLOCK: a FIFO planted in its place cannot hang the request.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed default path; the parameter exists only for tests, never request input
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed default paths; parameter exists only for tests, never request input
     handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -69,4 +58,34 @@ export async function triggerToken(file: string = TRIGGER_TOKEN_FILE): Promise<s
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Returns the configured token from `envName` (when set) or `file`, `undefined`
+ * when neither is configured, or throws when configured but unusable.
+ * Callers map both `undefined` and a throw to 503.
+ */
+export async function readConfiguredToken(envName: "INGEST_TOKEN" | "RECEIPT_INGEST_TOKEN", file: string): Promise<string | undefined> {
+  const configured = process.env[envName];
+  if (configured) {
+    // Never fall back to the file when the variable is invalid, so a
+    // misconfiguration is visible instead of silently changing source.
+    if (!isValidTriggerToken(configured)) throw new Error("Invalid trigger credential.");
+    return configured;
+  }
+  return readPrivateTokenFile(file);
+}
+
+/**
+ * Returns the scheduler trigger token (`INGEST_TOKEN` or `/app/data/ingest-token`).
+ */
+export async function triggerToken(file: string = TRIGGER_TOKEN_FILE): Promise<string | undefined> {
+  return readConfiguredToken("INGEST_TOKEN", file);
+}
+
+/**
+ * Returns the dedicated receipt ingest token (`RECEIPT_INGEST_TOKEN` or `/app/data/receipt-ingest-token`).
+ */
+export async function receiptIngestToken(file: string = RECEIPT_INGEST_TOKEN_FILE): Promise<string | undefined> {
+  return readConfiguredToken("RECEIPT_INGEST_TOKEN", file);
 }

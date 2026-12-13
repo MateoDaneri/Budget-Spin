@@ -49,10 +49,18 @@ export function restorePaymentProfile(id: number): void {
   getDb().prepare("UPDATE payment_profiles SET is_active=1,updated_at=? WHERE id=? AND user_id=?").run(new Date().toISOString(), id, LOCAL_USER_ID);
 }
 
+export type BillReceiptLink = { billId: number; month: string; transactionId: number; linkedAt: string };
+
 export function listBillPaymentLinks(): BillPaymentLink[] {
   migrate();
   return (getDb().prepare("SELECT l.bill_id,l.month,l.transaction_id,l.profile_id FROM bill_payment_links l JOIN bills b ON b.id=l.bill_id WHERE b.user_id=?").all(LOCAL_USER_ID) as Array<{bill_id:number;month:string;transaction_id:number;profile_id:number}>)
     .map((r) => ({ billId:r.bill_id, month:r.month, transactionId:r.transaction_id, profileId:r.profile_id }));
+}
+
+export function listBillReceiptLinks(): BillReceiptLink[] {
+  migrate();
+  return (getDb().prepare("SELECT l.bill_id,l.month,l.transaction_id,l.linked_at FROM bill_receipt_links l JOIN bills b ON b.id=l.bill_id WHERE b.user_id=?").all(LOCAL_USER_ID) as Array<{bill_id:number;month:string;transaction_id:number;linked_at:string}>)
+    .map((r) => ({ billId:r.bill_id, month:r.month, transactionId:r.transaction_id, linkedAt:r.linked_at }));
 }
 
 /** Explicit allocation only. Recognition does not affect amounts, transaction review status, or accounting. */
@@ -70,6 +78,10 @@ export function linkBillPayment(input: { profileId: number; transactionId: numbe
     if (profiles.some((p) => p.billId !== profile.billId && matchesPaymentProfile(p, txn, own))) throw new Error("Ambiguous bill.");
     const previous = db.prepare("SELECT transaction_id FROM bill_payment_links WHERE bill_id=? AND month=?").get(profile.billId, input.month) as {transaction_id:number} | undefined;
     if (previous && previous.transaction_id !== txn.id) throw new Error("Unlink the existing payment first.");
+    const existingReceiptForBill = db.prepare("SELECT transaction_id FROM bill_receipt_links WHERE bill_id=? AND month=?").get(profile.billId, input.month) as {transaction_id:number} | undefined;
+    if (existingReceiptForBill) throw new Error("Unlink the existing payment first.");
+    const existingReceiptForTxn = db.prepare("SELECT bill_id FROM bill_receipt_links WHERE transaction_id=?").get(txn.id) as {bill_id:number} | undefined;
+    if (existingReceiptForTxn) throw new Error("Payment is already linked to a bill.");
     const now = new Date().toISOString();
     db.prepare("INSERT INTO bill_payments(bill_id,month,paid_at) VALUES(?,?,?) ON CONFLICT(bill_id,month) DO NOTHING").run(profile.billId, input.month, now);
     db.prepare("INSERT INTO bill_payment_links(bill_id,month,transaction_id,profile_id,linked_at) VALUES(?,?,?,?,?) ON CONFLICT(bill_id,month) DO NOTHING").run(profile.billId, input.month, txn.id, profile.id, now);
@@ -79,8 +91,14 @@ export function linkBillPayment(input: { profileId: number; transactionId: numbe
 
 export function unlinkBillPayment(billId: number, month: string): void {
   migrate();
-  if (!getDb().prepare("SELECT 1 FROM bills WHERE id=? AND user_id=?").get(billId, LOCAL_USER_ID)) throw new Error("Bill not found.");
-  getDb().prepare("DELETE FROM bill_payment_links WHERE bill_id=? AND month=?").run(billId, month);
+  const db = getDb();
+  if (!db.prepare("SELECT 1 FROM bills WHERE id=? AND user_id=?").get(billId, LOCAL_USER_ID)) throw new Error("Bill not found.");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("DELETE FROM bill_payment_links WHERE bill_id=? AND month=?").run(billId, month);
+    db.prepare("DELETE FROM bill_receipt_links WHERE bill_id=? AND month=?").run(billId, month);
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
 }
 
 /** Converts the reviewed private draft to ordinary database rows. No personal seed values ship in source. */

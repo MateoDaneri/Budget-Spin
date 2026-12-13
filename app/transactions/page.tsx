@@ -66,7 +66,20 @@ export default async function TransactionsPage({ searchParams }: Props) {
               const currency = currencies.get(transaction.currencyCode);
               const formatted = currency ? formatMoney(transaction.amountMinor, currency) : `${transaction.currencyCode} ${transaction.amountMinor}`;
               const amount = transaction.isRefund ? `−${formatted}` : formatted;
-              const kind = transaction.isRefund ? "Refund" : transaction.isBillPayment ? "Itaú Pagos" : transaction.kind === "purchase" ? "Purchase" : transaction.kind === "transfer_out" ? "Transfer sent" : "Transfer received";
+              const kind = transaction.isRefund
+                ? "Refund"
+                : transaction.isBillPayment
+                  ? "Itaú Pagos"
+                  : transaction.source === "itau_receipt"
+                    ? "Receipt"
+                    : transaction.kind === "purchase"
+                      ? "Purchase"
+                      : transaction.kind === "transfer_out"
+                        ? "Transfer sent"
+                        : "Transfer received";
+              const formattedDate = transaction.source === "itau_receipt"
+                ? transaction.txnDate.slice(0, 10)
+                : transaction.txnDate.replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
               return (
                 <article
                   className="transaction-card"
@@ -77,7 +90,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
                     <div>
                       <strong>{transaction.description}</strong>
                       <span>
-                        {kind} · <time dateTime={transaction.txnDate}>{transaction.txnDate.replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}</time>
+                        {kind} · <time dateTime={transaction.txnDate}>{formattedDate}</time>
                         {cardLabel(transaction) ? <> · {cardLabel(transaction)}</> : null}
                         {transaction.counterpartyLast4 ? <> · {destinationLabel(transaction, contacts.get(transaction.counterpartyLast4))}</> : null}
                       </span>

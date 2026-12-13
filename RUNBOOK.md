@@ -804,3 +804,47 @@ Import collision rule: a pre-existing bill/profile name is reused only when its 
 - A previously linked transaction discarded later shows a review warning. Profile edits preserve historical allocations.
 - Acceptance check: edit a synthetic profile, confirm a match, link to a month, verify reuse is rejected, unlink and uncheck, confirm totals are unchanged, and confirm unauthenticated mutations redirect to `/login` without writes.
 - Rollback: the added tables do not replace existing columns; preserve them when rolling back to a compatible image rather than dropping tables or clearing migration markers.
+
+## Itaú PDF receipt ingest
+
+### 1. Stage the dedicated receipt token on the server
+The receipt endpoint (`/api/ingest/receipts`) uses its own bearer token at `/app/data/receipt-ingest-token`, isolated from `/app/data/ingest-token`. Generate a random URL-safe token (32–256 chars of `[A-Za-z0-9_-]`) and install it over stdin:
+
+```bash
+# First install (refuses to overwrite an existing token):
+docker exec -i --user 0 budget-spin-app-1 \
+  node /app/install-provider-secret.mjs receipts < /private/path/receipt-bearer-token
+
+# Rotation (atomic replace):
+docker exec -i --user 0 budget-spin-app-1 \
+  node /app/install-provider-secret.mjs receipts --replace < /private/path/new-receipt-bearer-token
+```
+
+### 2. Configure the Mac client (private, outside Git and iCloud)
+Store configuration and secrets in `~/.config/budgetspin-receipts/` (`chmod 700` on the directory, `chmod 600` on every file). Never place config or secrets inside a Git checkout or `~/Library/Mobile Documents` (the client refuses both).
+
+1. Create two distinct secrets (`0600`):
+   - `bearer-token`: matches `/app/data/receipt-ingest-token` on the server.
+   - `hmac-secret`: at least 32 random characters, **strictly distinct** from `bearer-token`.
+2. Copy `scripts/receipt-sync/config.example.json` to `~/.config/budgetspin-receipts/config.json` (`chmod 600`) and set `endpoint`, `expectedHostIp` (Tailscale `100.64.0.0/10`), `caCertPath`, `sinceDate`, `watchDirs`, and `services`.
+3. Optionally compile the Swift PDF extractor once for faster runs:
+   ```bash
+   mkdir -p ~/.local/bin
+   swiftc -O -o ~/.local/bin/budgetspin-pdf-extract scripts/receipt-sync/extract_pdf_lines.swift
+   ```
+4. Verify locally without touching the network or state files:
+   ```bash
+   /usr/bin/python3 scripts/receipt-sync/sync_receipts.py --dry-run
+   ```
+5. Install the `launchd` agent from `scripts/receipt-sync/com.budgetspin.receipt-sync.plist.example` into `~/Library/LaunchAgents/com.budgetspin.receipt-sync.plist`, replacing `<HOME>`, `<SCRIPT_PATH>`, and `<WATCH_DIR_1>`, then load it with `launchctl load -w ~/Library/LaunchAgents/com.budgetspin.receipt-sync.plist`.
+
+### 3. Rotating `bearerToken` vs keeping `hmacSecret`
+- **Rotate `bearerToken`** freely: install the new token on the server with `--replace` and update `~/.config/budgetspin-receipts/bearer-token` (`0600`).
+- **Keep `hmacSecret` stable:** changing `hmacSecret` changes the derived `receiptKey` for previously synced PDFs, which would cause re-imported files to appear as new transactions. Back up `hmac-secret` securely offline.
+
+### 4. Troubleshooting `/bills` receipt alerts
+| Alert on `/bills` | Cause | Action |
+|---|---|---|
+| `Some receipts conflicted with existing imports.` | A `receiptKey` already exists in `transactions` with different date, amount, currency, or service. | Inspect `transactions` for `source = 'itau_receipt'` and verify the local PDF; the existing row was not overwritten. |
+| `Some PDF receipts could not be read.` | One or more PDFs failed extraction or strict template/amount validation. | Run `sync_receipts.py --dry-run` on the Mac to inspect `parseFailures` counts. Once fixed or removed, the next sync sends a clean batch and clears the alert. |
+| `Some imported receipts could not be linked to a bill.` | Target bill is missing, archived, ambiguous (`billName`), or the bill/month already has a payment or receipt link. | The transaction was still inserted for `/balance` accuracy. Review `/bills` and `services` in `config.json`. |

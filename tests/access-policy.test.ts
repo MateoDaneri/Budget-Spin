@@ -5,8 +5,13 @@ import { config, proxy } from "@/proxy";
 
 describe("decideAccess", () => {
   it("lets the token-authenticated ingest routes through without a session", () => {
-    expect([...TOKEN_AUTHENTICATED_ROUTES].sort()).toEqual(["/api/ingest/itau", "/api/ingest/splitwise"]);
+    expect([...TOKEN_AUTHENTICATED_ROUTES].sort()).toEqual([
+      "/api/ingest/itau",
+      "/api/ingest/receipts",
+      "/api/ingest/splitwise"
+    ]);
     expect(decideAccess("/api/ingest/itau", false)).toBe("allow");
+    expect(decideAccess("/api/ingest/receipts", false)).toBe("allow");
     expect(decideAccess("/api/ingest/splitwise", false)).toBe("allow");
   });
 
@@ -19,6 +24,9 @@ describe("decideAccess", () => {
       "/api/ingest/itau/",
       "/api/ingest/itau-foo",
       "/api/ingest/itau/extra",
+      "/api/ingest/receipts/",
+      "/api/ingest/receipts-foo",
+      "/api/ingest/receipts/extra",
       "/api/ingest/other",
       "/api/future-route"
     ]) {
@@ -27,6 +35,7 @@ describe("decideAccess", () => {
     // Paths are case-sensitive: an upper-case look-alike is not an API route and
     // is denied like any other page (login redirect), never allowed.
     expect(decideAccess("/API/ingest/itau", false)).toBe("redirect-login");
+    expect(decideAccess("/API/ingest/receipts", false)).toBe("redirect-login");
   });
 
   it("treats look-alike prefixes as pages, never as a bypass", () => {
@@ -82,8 +91,10 @@ describe("proxy", () => {
   });
 
   it("passes the ingest routes through to their own bearer-token check", async () => {
-    const response = await proxy(new NextRequest("http://localhost/api/ingest/itau", { method: "POST" }));
-    expect(response.status).not.toBe(401);
-    expect(response.headers.get("location")).toBeNull();
+    for (const path of ["/api/ingest/itau", "/api/ingest/receipts"]) {
+      const response = await proxy(new NextRequest(`http://localhost${path}`, { method: "POST" }));
+      expect(response.status, path).not.toBe(401);
+      expect(response.headers.get("location"), path).toBeNull();
+    }
   });
 });

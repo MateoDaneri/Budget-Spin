@@ -418,3 +418,18 @@ not checked against GitHub in this pass (last recorded state):
 Profile management includes archived bills without reactivating them. Previously reviewed personal mappings are imported once with `scripts/import-payment-profiles.ts`; values stay outside Git. The private JSON is an input to that command, not a runtime data source. Import retries do not overwrite edits or restore deactivated profiles. Operations and verification: `RUNBOOK.html#payment-profiles`.
 
 Import collision rule: a pre-existing bill/profile name is reused only when its status and normalized rules agree with the reviewed draft. Different rules or statuses fail the complete import transaction without marking success.
+
+## Itaú PDF receipt ingest
+
+Local macOS extraction (`scripts/receipt-sync/`) reads `Itaúpagos` and `Pago DGI` PDFs using Apple `PDFKit` (`extract_pdf_lines.swift`, stdin-only, bounded 4 MiB / 5 pages / 40k chars / rotation 0) and pushes minimal sanitized metadata (never PDF bytes, account numbers, references, or local paths) over HTTPS pinned to a verified Tailscale `100.64.0.0/10` IPv4 address (`sync_receipts.py`).
+
+| Component / table | Role |
+|---|---|
+| `src/ingest/trigger-token.ts` | Dedicated receipt token `receiptIngestToken()` from `/app/data/receipt-ingest-token` (env override `RECEIPT_INGEST_TOKEN`), isolated from `/app/data/ingest-token` (`INGEST_TOKEN`); same fail-closed checks (`O_NOFOLLOW \| O_NONBLOCK`, owner-only `mode & 0o077 === 0`, ≤ 512 bytes) |
+| `scripts/install-provider-secret.mjs` | Atomic `0600` secret installer supporting `splitwise` and `receipts` with optional `--replace` (temp file + `fsync` + `link`/`rename`, cleans up temp files on failure) |
+| `src/auth/access-policy.ts` | Adds exact route `/api/ingest/receipts` to `TOKEN_AUTHENTICATED_ROUTES` |
+| `src/db/migrations/0006_receipt_links.ts` | Adds `bill_receipt_links(bill_id, month, transaction_id UNIQUE, linked_at)` with `ON DELETE CASCADE` from `bill_payments(bill_id, month)` (in parity with `src/db/schema.ts`) |
+| `src/ingest/ingest-receipts.ts` | Strict allowlist schema validator (max 50 receipts, fixed `parseFailures` codes), synchronous per-receipt `BEGIN IMMEDIATE` ingest, automatic categorisation, mutual exclusion with `bill_payment_links`, and `ingest_runs` logging (`source = 'itau_receipt'`) |
+| `app/api/ingest/receipts/route.ts` | POST-only endpoint: 503 unconfigured → 401 constant-time bearer check → 415 Content-Type → 413 streaming > 64 KiB cap → 400 schema → 409 in-process mutex → 200 summary |
+| `app/bills/page.tsx`, `app/bills/PaymentProfiles.tsx`, `app/transactions/page.tsx` | Unified display and unlinking of profile + receipt links on `/bills`, allowlisted receipt-run error alert on `/bills`, and `Receipt` + short date display on `/transactions` |
+| `scripts/receipt-sync/` | `extract_pdf_lines.swift`, `sync_receipts.py` (Python 3.9+ stdlib), `config.example.json`, `com.budgetspin.receipt-sync.plist.example` |

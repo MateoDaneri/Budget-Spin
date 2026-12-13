@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { archiveBillAction, saveBillAction, setBillPaidAction } from "@/src/actions/bills";
 import { formErrorMessage } from "@/src/actions/error-codes";
-import { latestCardStatementRun, listBillPayments, listBills, listContacts, listCardPayments, listCardStatements, listCurrencies, listTransactions, type Currency } from "@/src/db/repository";
+import { latestCardStatementRun, latestReceiptIngestRun, listBillPayments, listBills, listContacts, listCardPayments, listCardStatements, listCurrencies, listTransactions, type Currency } from "@/src/db/repository";
 import { billsForMonth, type BillRow } from "@/src/finance/bills";
-import { listBillPaymentLinks, listPaymentProfiles } from "@/src/db/payment-profiles";
+import { listBillPaymentLinks, listBillReceiptLinks, listPaymentProfiles } from "@/src/db/payment-profiles";
 import { PaymentProfiles } from "./PaymentProfiles";
 import { addMonths, currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
 import { formatMoney, minorToInputValue } from "@/src/finance/money";
@@ -16,6 +16,12 @@ type Props = {
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
+const RECEIPT_RUN_ALERTS: Record<string, string> = {
+  "Some receipts conflicted with existing imports.": "Some receipts conflicted with existing imports. Review recent transactions.",
+  "Some receipts could not be read.": "Some PDF receipts could not be read. Check the local receipt sync logs.",
+  "Some receipts could not be linked to a bill.": "Some imported receipts could not be linked to a bill. Review bills and transactions."
+};
+
 export default async function BillsPage({ searchParams }: Props) {
   const params = searchParams ? await searchParams : {};
   const month = params.month && MONTH.test(params.month) ? params.month : currentMonthKey();
@@ -25,12 +31,23 @@ export default async function BillsPage({ searchParams }: Props) {
   const bills = listBills();
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
   const profiles = listPaymentProfiles();
-  const links = listBillPaymentLinks();
+  const paymentLinks = listBillPaymentLinks();
+  const receiptLinks = listBillReceiptLinks();
+  const links = [
+    ...paymentLinks.map((link) => ({ billId: link.billId, month: link.month, transactionId: link.transactionId })),
+    ...receiptLinks.map((link) => ({ billId: link.billId, month: link.month, transactionId: link.transactionId }))
+  ];
   const rows = billsForMonth(month, bills, listBillPayments(month));
   const paidCount = rows.filter((row) => row.paidAt).length;
   const cardPaidOn = listCardPayments(month).map((paidAt) => shortDate(paidAt));
   const statements = listCardStatements().filter((statement) => statement.dueDate.startsWith(month));
   const statementRun = latestCardStatementRun();
+  const receiptRun = latestReceiptIngestRun();
+  const receiptRunAlert = receiptRun?.status === "error"
+    ? (receiptRun.error && Object.hasOwn(RECEIPT_RUN_ALERTS, receiptRun.error)
+      ? RECEIPT_RUN_ALERTS[receiptRun.error]
+      : "Receipt synchronization reported an error. Review bills and transactions.")
+    : null;
 
   return (
     <>
@@ -50,6 +67,7 @@ export default async function BillsPage({ searchParams }: Props) {
       </section>
 
       {errorMessage ? <div className="alert" role="alert">{errorMessage}</div> : null}
+      {receiptRunAlert ? <div className="alert" role="status">{receiptRunAlert}</div> : null}
 
       <p><a href="#payment-profiles">Manage payment profiles</a></p>
 
