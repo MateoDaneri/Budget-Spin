@@ -1167,6 +1167,45 @@ npm run build</code></pre></div>
       <li><strong>Rollback:</strong> the added tables do not replace existing columns; preserve them when rolling back to a compatible image rather than dropping tables or clearing migration markers.</li>
     </ul>
   </section>
+  <section id="receipt-ingest"><h2 id="receipt-ingest-heading">Itaú PDF receipt ingest</h2>
+    <h3>1. Stage the dedicated receipt token on the server</h3>
+    <p>The receipt endpoint (<code>/api/ingest/receipts</code>) uses its own bearer token at <code>/app/data/receipt-ingest-token</code>, isolated from <code>/app/data/ingest-token</code>. Generate a random URL-safe token (32–256 chars of <code>[A-Za-z0-9_-]</code>) and install it over stdin:</p>
+    <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash"># First install (refuses to overwrite an existing token):
+docker exec -i --user 0 budget-spin-app-1 \
+  node /app/install-provider-secret.mjs receipts &lt; /private/path/receipt-bearer-token
+
+# Rotation (atomic replace):
+docker exec -i --user 0 budget-spin-app-1 \
+  node /app/install-provider-secret.mjs receipts --replace &lt; /private/path/new-receipt-bearer-token</code></pre></div>
+    <h3>2. Configure the Mac client (private, outside Git and iCloud)</h3>
+    <p>Store configuration and secrets in <code>~/.config/budgetspin-receipts/</code> (<code>chmod 700</code> on the directory, <code>chmod 600</code> on every file). Never place config or secrets inside a Git checkout or <code>~/Library/Mobile Documents</code> (the client refuses both).</p>
+    <ol>
+      <li>Create two distinct secrets (<code>0600</code>): <code>bearer-token</code> (matching <code>/app/data/receipt-ingest-token</code>) and <code>hmac-secret</code> (at least 32 random chars, <strong>strictly distinct</strong> from <code>bearer-token</code>).</li>
+      <li>Copy <code>scripts/receipt-sync/config.example.json</code> to <code>~/.config/budgetspin-receipts/config.json</code> (<code>chmod 600</code>) and set <code>endpoint</code>, <code>expectedHostIp</code> (Tailscale <code>100.64.0.0/10</code>), <code>caCertPath</code>, <code>sinceDate</code>, <code>watchDirs</code>, and <code>services</code>.</li>
+      <li>Optionally compile the Swift PDF extractor once for faster runs:
+        <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">mkdir -p ~/.local/bin
+swiftc -O -o ~/.local/bin/budgetspin-pdf-extract scripts/receipt-sync/extract_pdf_lines.swift</code></pre></div>
+      </li>
+      <li>Verify locally without touching the network or state files:
+        <div class="sourceCode"><pre class="sourceCode bash"><code class="sourceCode bash">/usr/bin/python3 scripts/receipt-sync/sync_receipts.py --dry-run</code></pre></div>
+      </li>
+      <li>Install the <code>launchd</code> agent from <code>scripts/receipt-sync/com.budgetspin.receipt-sync.plist.example</code> into <code>~/Library/LaunchAgents/com.budgetspin.receipt-sync.plist</code>, replacing <code>&lt;HOME&gt;</code>, <code>&lt;SCRIPT_PATH&gt;</code>, and <code>&lt;WATCH_DIR_1&gt;</code>, then load it with <code>launchctl load -w ~/Library/LaunchAgents/com.budgetspin.receipt-sync.plist</code>.</li>
+    </ol>
+    <h3>3. Rotating <code>bearerToken</code> vs keeping <code>hmacSecret</code></h3>
+    <ul>
+      <li><strong>Rotate <code>bearerToken</code></strong> freely: install the new token on the server with <code>--replace</code> and update <code>~/.config/budgetspin-receipts/bearer-token</code> (<code>0600</code>).</li>
+      <li><strong>Keep <code>hmacSecret</code> stable:</strong> changing <code>hmacSecret</code> changes the derived <code>receiptKey</code> for previously synced PDFs, which would cause re-imported files to appear as new transactions. Back up <code>hmac-secret</code> securely offline.</li>
+    </ul>
+    <h3>4. Troubleshooting <code>/bills</code> receipt alerts</h3>
+    <table>
+      <thead><tr><th>Alert on <code>/bills</code></th><th>Cause</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td><code>Some receipts conflicted with existing imports.</code></td><td>A <code>receiptKey</code> already exists in <code>transactions</code> with different date, amount, currency, or service.</td><td>Inspect <code>transactions</code> for <code>source = 'itau_receipt'</code> and verify the local PDF; the existing row was not overwritten.</td></tr>
+        <tr><td><code>Some PDF receipts could not be read.</code></td><td>One or more PDFs failed extraction or strict template/amount validation.</td><td>Run <code>sync_receipts.py --dry-run</code> on the Mac to inspect <code>parseFailures</code> counts. Once fixed or removed, the next sync sends a clean batch and clears the alert.</td></tr>
+        <tr><td><code>Some imported receipts could not be linked to a bill.</code></td><td>Target bill is missing, archived, ambiguous (<code>billName</code>), or the bill/month already has a payment or receipt link.</td><td>The transaction was still inserted for <code>/balance</code> accuracy. Review <code>/bills</code> and <code>services</code> in <code>config.json</code>.</td></tr>
+      </tbody>
+    </table>
+  </section>
 </main>
   <footer>BudgetSpin operational documentation. Keep this HTML updated with infrastructure and repeatable procedures.</footer>
   <script>

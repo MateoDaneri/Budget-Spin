@@ -24,3 +24,6 @@ CLAUDE.local.md
 # Private trigger token for the scheduler sidecars (scripts/install-ingest-token.py).
 .ingest-token
 .ingest-token.*
+
+# Local git worktrees.
+.worktrees/

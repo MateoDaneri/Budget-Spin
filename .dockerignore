@@ -13,3 +13,4 @@ data/*.sqlite-wal
 .test-data
 .ingest-token
 .ingest-token.*
+.worktrees/

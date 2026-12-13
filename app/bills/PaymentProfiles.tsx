@@ -1,10 +1,11 @@
 import { archivePaymentProfileAction, linkBillPaymentAction, restorePaymentProfileAction, savePaymentProfileAction, unlinkBillPaymentAction } from "@/src/actions/payment-profiles";
 import type { Contact, Currency, Transaction } from "@/src/db/repository";
 import type { Bill } from "@/src/finance/bills";
-import { matchesPaymentProfile, type BillPaymentLink, type PaymentProfile } from "@/src/finance/payment-profiles";
+import { matchesPaymentProfile, type PaymentProfile } from "@/src/finance/payment-profiles";
 import { formatMoney } from "@/src/finance/money";
 
-type Props = { bills: Bill[]; profiles: PaymentProfile[]; transactions: Transaction[]; contacts: Contact[]; currencies: Currency[]; links: BillPaymentLink[]; month: string };
+type BillLink = { billId: number; month: string; transactionId: number };
+type Props = { bills: Bill[]; profiles: PaymentProfile[]; transactions: Transaction[]; contacts: Contact[]; currencies: Currency[]; links: BillLink[]; month: string };
 
 export function PaymentProfiles(props: Props) {
   const { bills, profiles, transactions, contacts, currencies, links, month } = props;

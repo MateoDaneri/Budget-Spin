@@ -1,24 +1,31 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- Test-only temporary files. */
-import { mkdtempSync, rmSync } from "node:fs";
-import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmod, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isValidTriggerToken, MAX_TOKEN_FILE_BYTES, triggerToken } from "@/src/ingest/trigger-token";
+import { isValidTriggerToken, MAX_TOKEN_FILE_BYTES, receiptIngestToken, triggerToken } from "@/src/ingest/trigger-token";
 
 // Synthetic values only; never a real credential.
 const TOKEN = "Synthetic_Token-0123456789abcdefghijklmnop";
+const RECEIPT_TOKEN = `test-receipt-${"b".repeat(28)}`;
 let directory: string;
 let file: string;
+let receiptFile: string;
 
 beforeEach(() => {
   delete process.env.INGEST_TOKEN;
+  delete process.env.RECEIPT_INGEST_TOKEN;
   directory = mkdtempSync(path.join(tmpdir(), "trigger-token-"));
   file = path.join(directory, "ingest-token");
+  receiptFile = path.join(directory, "receipt-ingest-token");
 });
 
 afterEach(() => {
   delete process.env.INGEST_TOKEN;
+  delete process.env.RECEIPT_INGEST_TOKEN;
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -92,5 +99,93 @@ describe("trigger token from the environment (legacy override)", () => {
     await writeToken(TOKEN);
     process.env.INGEST_TOKEN = "too-short-token";
     await expect(triggerToken(file)).rejects.toThrow("Invalid trigger credential.");
+  });
+});
+
+describe("receipt ingest token", () => {
+  it("is isolated from INGEST_TOKEN and reads its own private file", async () => {
+    process.env.INGEST_TOKEN = TOKEN;
+    await expect(receiptIngestToken(receiptFile)).resolves.toBeUndefined();
+
+    await writeFile(receiptFile, `${RECEIPT_TOKEN}\n`, { mode: 0o600 });
+    await chmod(receiptFile, 0o600);
+    await expect(receiptIngestToken(receiptFile)).resolves.toBe(RECEIPT_TOKEN);
+  });
+
+  it("supports RECEIPT_INGEST_TOKEN override and fails closed when invalid", async () => {
+    process.env.RECEIPT_INGEST_TOKEN = RECEIPT_TOKEN;
+    await expect(receiptIngestToken(receiptFile)).resolves.toBe(RECEIPT_TOKEN);
+
+    process.env.RECEIPT_INGEST_TOKEN = "replace-with-a-long-random-token";
+    await expect(receiptIngestToken(receiptFile)).rejects.toThrow("Invalid trigger credential.");
+  });
+
+  it("fails closed on loose permissions or symlinks", async () => {
+    await writeFile(receiptFile, RECEIPT_TOKEN, { mode: 0o640 });
+    await chmod(receiptFile, 0o640);
+    await expect(receiptIngestToken(receiptFile)).rejects.toThrow("Invalid trigger credential permissions.");
+
+    rmSync(receiptFile, { force: true });
+    const real = path.join(directory, "real-receipt-token");
+    await writeFile(real, RECEIPT_TOKEN, { mode: 0o600 });
+    await chmod(real, 0o600);
+    await symlink(real, receiptFile);
+    await expect(receiptIngestToken(receiptFile)).rejects.toThrow();
+  });
+});
+
+const INSTALLER_URL = pathToFileURL(path.resolve("scripts/install-provider-secret.mjs")).href;
+
+function runInstallProviderSecret(opts: {
+  kind: string;
+  replace: boolean;
+  raw: string;
+  targets: Record<string, string>;
+}): void {
+  const script = `
+    import { installProviderSecret } from ${JSON.stringify(INSTALLER_URL)};
+    const payload = JSON.parse(process.argv[1]);
+    await installProviderSecret({
+      kind: payload.kind,
+      replace: payload.replace,
+      rawBytes: Buffer.from(payload.raw, "utf8"),
+      targets: payload.targets
+    });
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(opts)], {
+    stdio: "pipe"
+  });
+}
+
+describe("install-provider-secret.mjs", () => {
+  it("installs a receipts token atomically with 0600, refuses overwrite without --replace, and replaces with --replace", async () => {
+    const targets = { splitwise: path.join(directory, "splitwise-api-key"), receipts: receiptFile };
+    runInstallProviderSecret({ kind: "receipts", replace: false, raw: `${RECEIPT_TOKEN}\n`, targets });
+
+    const st = await stat(receiptFile);
+    expect(st.mode & 0o777).toBe(0o600);
+    expect((await readFile(receiptFile, "utf8")).trim()).toBe(RECEIPT_TOKEN);
+    expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+    expect(() => runInstallProviderSecret({ kind: "receipts", replace: false, raw: TOKEN, targets })).toThrow();
+    expect((await readFile(receiptFile, "utf8")).trim()).toBe(RECEIPT_TOKEN);
+    expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+    runInstallProviderSecret({ kind: "receipts", replace: true, raw: TOKEN, targets });
+    expect((await readFile(receiptFile, "utf8")).trim()).toBe(TOKEN);
+    expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("rejects placeholders, invalid formats, and oversized inputs without leaving temp files", () => {
+    const targets = { splitwise: path.join(directory, "splitwise-api-key"), receipts: receiptFile };
+    for (const bad of [
+      "replace-with-a-long-random-token",
+      "short",
+      "contains spaces 0123456789abcdefghijkl",
+      `${RECEIPT_TOKEN}${" ".repeat(MAX_TOKEN_FILE_BYTES)}`
+    ]) {
+      expect(() => runInstallProviderSecret({ kind: "receipts", replace: false, raw: bad, targets })).toThrow();
+    }
+    expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 });

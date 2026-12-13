@@ -12,7 +12,8 @@
  */
 export const TOKEN_AUTHENTICATED_ROUTES: ReadonlySet<string> = new Set([
   "/api/ingest/itau",
-  "/api/ingest/splitwise"
+  "/api/ingest/splitwise",
+  "/api/ingest/receipts"
 ]);
 
 export const LOGIN_PATH = "/login";

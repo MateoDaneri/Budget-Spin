@@ -1599,3 +1599,9 @@ export function latestCardStatementRun(): { status: string; error: string | null
   return (getDb().prepare("SELECT status, error FROM ingest_runs WHERE source='itau_statement' ORDER BY id DESC LIMIT 1")
     .get() as { status: string; error: string | null } | undefined) ?? null;
 }
+
+export function latestReceiptIngestRun(): { status: string; error: string | null } | null {
+  migrate();
+  return (getDb().prepare("SELECT status, error FROM ingest_runs WHERE source='itau_receipt' ORDER BY id DESC LIMIT 1")
+    .get() as { status: string; error: string | null } | undefined) ?? null;
+}
