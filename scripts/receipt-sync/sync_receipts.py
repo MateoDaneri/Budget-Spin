@@ -41,6 +41,8 @@ DATALESS_SINCE_BUFFER_DAYS = 35
 
 CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
+CERT_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
 KNOWN_PLACEHOLDERS = frozenset({"replace-with-a-long-random-token"})
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DMY_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
@@ -519,11 +521,26 @@ def load_config(config_path: Path) -> dict:
             raise ConfigError("expectedHostIp must be within Tailscale 100.64.0.0/10.")
 
     ca_cert_path = data.get("caCertPath")
-    if not isinstance(ca_cert_path, str) or not ca_cert_path.strip():
-        raise ConfigError("caCertPath is required.")
-    ca_path = Path(os.path.expanduser(ca_cert_path))
-    if not ca_path.is_file():
-        raise ConfigError("caCertPath does not point to an existing file.")
+    ca_path: Path | None = None
+    if ca_cert_path is not None:
+        if not isinstance(ca_cert_path, str) or not ca_cert_path.strip():
+            raise ConfigError("caCertPath must be a non-empty string when set.")
+        ca_path = Path(os.path.expanduser(ca_cert_path))
+        if not ca_path.is_file():
+            raise ConfigError("caCertPath does not point to an existing file.")
+
+    pinned_cert_sha256 = data.get("pinnedCertSha256")
+    if pinned_cert_sha256 is not None:
+        if not isinstance(pinned_cert_sha256, str) or not CERT_SHA256_RE.match(pinned_cert_sha256):
+            raise ConfigError("pinnedCertSha256 must be a 64-character lowercase hex SHA-256 digest.")
+
+    if ca_path is None and pinned_cert_sha256 is None:
+        raise ConfigError("Either caCertPath or pinnedCertSha256 is required.")
+
+    if ca_path is not None and pinned_cert_sha256 is not None:
+        pem_fps = cert_sha256_digests_from_pem_file(ca_path)
+        if not any(hmac.compare_digest(fp, pinned_cert_sha256) for fp in pem_fps):
+            raise ConfigError("pinnedCertSha256 does not match any certificate in caCertPath.")
 
     token_file = data.get("tokenFile")
     hmac_file = data.get("hmacSecretFile")
@@ -595,7 +612,8 @@ def load_config(config_path: Path) -> dict:
     return {
         "endpoint": endpoint,
         "expectedHostIp": expected_host_ip,
-        "caCertPath": str(ca_path),
+        "caCertPath": str(ca_path) if ca_path is not None else None,
+        "pinnedCertSha256": pinned_cert_sha256,
         "bearerToken": bearer_token,
         "hmacSecret": hmac_secret_str.encode("utf-8"),
         "sinceDate": since_date,
@@ -630,7 +648,8 @@ def resolve_and_verify_tailscale_ip(hostname: str, port: int, expected_ip: str |
 
 class PinnedTailscaleHTTPSConnection(http.client.HTTPSConnection):
     """HTTPSConnection that connects directly to a pre-verified IPv4 literal while
-    verifying TLS SNI and certificate hostname against the original hostname.
+    verifying TLS SNI and either CA+hostname or exact peer leaf DER SHA-256 pin
+    before any HTTP bytes (including Authorization headers) are transmitted.
     Ignores HTTP_PROXY/HTTPS_PROXY environment variables by design.
     """
 
@@ -641,19 +660,91 @@ class PinnedTailscaleHTTPSConnection(http.client.HTTPSConnection):
         verified_ip: str,
         context: ssl.SSLContext,
         timeout: float = 30.0,
+        pinned_cert_sha256: str | None = None,
     ) -> None:
+        if pinned_cert_sha256 is not None:
+            if not CERT_SHA256_RE.match(pinned_cert_sha256):
+                raise ValueError("pinned_cert_sha256 must be a 64-character lowercase hex SHA-256 digest.")
+        elif context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+            raise ssl.SSLCertVerificationError(
+                "TLS verification requires CERT_REQUIRED with check_hostname or pinned_cert_sha256."
+            )
         super().__init__(hostname, port=port, timeout=timeout, context=context)
         self._verified_ip = verified_ip
         self._tls_hostname = hostname
+        self._pinned_cert_sha256 = pinned_cert_sha256
 
     def connect(self) -> None:
         raw_sock = socket.create_connection((self._verified_ip, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._tls_hostname)
+        tls_sock = None
+        try:
+            tls_sock = self._context.wrap_socket(raw_sock, server_hostname=self._tls_hostname)
+            if self._pinned_cert_sha256 is not None:
+                peer_der = tls_sock.getpeercert(binary_form=True)
+                if not peer_der:
+                    raise ssl.SSLCertVerificationError("Peer presented no TLS certificate.")
+                actual_sha256 = hashlib.sha256(peer_der).hexdigest()
+                if not hmac.compare_digest(actual_sha256, self._pinned_cert_sha256):
+                    raise ssl.SSLCertVerificationError(
+                        "Peer TLS certificate SHA-256 does not match pinnedCertSha256."
+                    )
+            self.sock = tls_sock
+        except Exception:
+            if tls_sock is not None:
+                try:
+                    tls_sock.close()
+                except OSError:
+                    pass
+            else:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+            raise
 
 
-def build_tls_context(ca_cert_path: str) -> ssl.SSLContext:
+def cert_sha256_digests_from_pem_file(pem_path: Path) -> list[str]:
+    try:
+        with open(pem_path, "rb") as fh:
+            raw = fh.read(MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError(f"Could not read caCertPath: {exc.strerror}") from exc
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ConfigError("caCertPath exceeds size limit.")
+    try:
+        pem_text = raw.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ConfigError("caCertPath is not a valid ASCII PEM file.") from exc
+    blocks = PEM_CERT_RE.findall(pem_text)
+    if not blocks:
+        raise ConfigError("caCertPath does not contain a valid PEM certificate.")
+    digests: list[str] = []
+    for block in blocks:
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block)
+        except ValueError as exc:
+            raise ConfigError("caCertPath contains a malformed PEM certificate.") from exc
+        digests.append(hashlib.sha256(der).hexdigest())
+    return digests
+
+
+def build_tls_context(
+    ca_cert_path: str | None,
+    pinned_cert_sha256: str | None = None,
+) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if pinned_cert_sha256 is not None:
+        if not CERT_SHA256_RE.match(pinned_cert_sha256):
+            raise TransportError("pinnedCertSha256 must be a 64-character lowercase hex SHA-256 digest.")
+        # Leaf DER SHA-256 pinning is enforced inside PinnedTailscaleHTTPSConnection.connect()
+        # immediately after the TLS handshake and before any HTTP bytes are sent.
+        # Disabling hostname check before verify_mode is required by Python's ssl module.
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if not ca_cert_path:
+        raise TransportError("caCertPath or pinnedCertSha256 is required for TLS verification.")
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
     ctx.load_verify_locations(cafile=ca_cert_path)
@@ -663,10 +754,11 @@ def build_tls_context(ca_cert_path: str) -> ssl.SSLContext:
 def post_receipt_batch(
     endpoint: str,
     bearer_token: str,
-    ca_cert_path: str,
+    ca_cert_path: str | None,
     expected_host_ip: str | None,
     payload: dict,
     timeout: float = 30.0,
+    pinned_cert_sha256: str | None = None,
 ) -> tuple[int, dict | None]:
     parsed = urllib.parse.urlsplit(endpoint)
     if parsed.scheme != "https" or not parsed.hostname:
@@ -674,7 +766,7 @@ def post_receipt_batch(
     port = parsed.port or 443
     path = parsed.path or "/"
     verified_ip = resolve_and_verify_tailscale_ip(parsed.hostname, port, expected_host_ip)
-    ctx = build_tls_context(ca_cert_path)
+    ctx = build_tls_context(ca_cert_path, pinned_cert_sha256=pinned_cert_sha256)
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
     conn = PinnedTailscaleHTTPSConnection(
@@ -683,6 +775,7 @@ def post_receipt_batch(
         verified_ip=verified_ip,
         context=ctx,
         timeout=timeout,
+        pinned_cert_sha256=pinned_cert_sha256,
     )
     try:
         conn.request(
@@ -1135,6 +1228,7 @@ def run_sync(
                 config["caCertPath"],
                 config["expectedHostIp"],
                 batch_payload,
+                pinned_cert_sha256=config["pinnedCertSha256"],
             )
             if status_code != 200 or not isinstance(resp, dict) or not resp.get("ok"):
                 return 1, {"status": "http_error", "httpStatus": status_code}

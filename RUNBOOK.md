@@ -826,7 +826,8 @@ Store configuration and secrets in `~/.config/budgetspin-receipts/` (`chmod 700`
 1. Create two distinct secrets (`0600`):
    - `bearer-token`: matches `/app/data/receipt-ingest-token` on the server.
    - `hmac-secret`: at least 32 random characters, **strictly distinct** from `bearer-token`.
-2. Copy `scripts/receipt-sync/config.example.json` to `~/.config/budgetspin-receipts/config.json` (`chmod 600`) and set `endpoint`, `expectedHostIp` (Tailscale `100.64.0.0/10`), `caCertPath`, `sinceDate`, `watchDirs`, and `services`.
+2. Copy `scripts/receipt-sync/config.example.json` to `~/.config/budgetspin-receipts/config.json` (`chmod 600`) and set `endpoint`, `expectedHostIp` (Tailscale `100.64.0.0/10`), `caCertPath` (and/or `pinnedCertSha256`), `sinceDate`, `watchDirs`, and `services`.
+   - **Self-signed reverse-proxy certs without `keyCertSign` (macOS Python/LibreSSL):** if Traefik serves a self-signed leaf cert whose `Key Usage` omits `keyCertSign`, `/usr/bin/python3` (LibreSSL) rejects it as a CA anchor even when passed via `caCertPath`. Compute the leaf cert's DER SHA-256 fingerprint out-of-band (`openssl x509 -in ~/.config/budgetspin-receipts/ca.crt -noout -fingerprint -sha256`, stripped of `:` and lowercased) and set `"pinnedCertSha256"` (64 lowercase hex chars) in `config.json`. When both `caCertPath` and `pinnedCertSha256` are set, the client cross-checks them at startup and verifies the peer leaf DER SHA-256 immediately after the TLS handshake before sending any HTTP bytes or Bearer token. When Traefik rotates its cert, update `ca.crt` and `pinnedCertSha256` together.
 3. Optionally compile the Swift PDF extractor once for faster runs:
    ```bash
    mkdir -p ~/.local/bin
