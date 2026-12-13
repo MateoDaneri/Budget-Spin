@@ -386,6 +386,77 @@ class SyncWorkflowTest(unittest.TestCase):
         self.assertEqual(summary["status"], "deferred")
         self.assertFalse((self.state_dir / "last-synced.hash").exists())
 
+    def test_icloud_dataless_old_file_skipped_and_recent_edeadlk_recovers_or_defers(self):
+        import errno as errno_mod
+        from types import SimpleNamespace
+
+        old_pdf = self.write_pdf("old-evicted.pdf", b"old-body", age_seconds=100.0)
+        recent_pdf = self.write_pdf("recent-evicted.pdf", b"recent-body", age_seconds=10.0)
+        old_real_st = old_pdf.stat()
+        recent_real_st = recent_pdf.stat()
+
+        real_fstat = os.fstat
+        real_read = os.read
+        first_edeadlk = {"raised": False}
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) == (old_real_st.st_dev, old_real_st.st_ino):
+                return SimpleNamespace(
+                    st_mode=st.st_mode, st_dev=st.st_dev, st_ino=st.st_ino,
+                    st_size=st.st_size, st_mtime=1704067200.0,  # 2024-01-01
+                    st_flags=sync_mod.SF_DATALESS,
+                )
+            if (st.st_dev, st.st_ino) == (recent_real_st.st_dev, recent_real_st.st_ino):
+                return SimpleNamespace(
+                    st_mode=st.st_mode, st_dev=st.st_dev, st_ino=st.st_ino,
+                    st_size=st.st_size, st_mtime=st.st_mtime,
+                    st_flags=sync_mod.SF_DATALESS,
+                )
+            return st
+
+        def fake_read(fd, n):
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) == (recent_real_st.st_dev, recent_real_st.st_ino) and not first_edeadlk["raised"]:
+                first_edeadlk["raised"] = True
+                raise OSError(errno_mod.EDEADLK, "Resource deadlock avoided")
+            return real_read(fd, n)
+
+        with patch.object(os, "fstat", side_effect=fake_fstat), patch.object(os, "read", side_effect=fake_read):
+            items, defer_reason, dataless_pending = sync_mod.scan_watch_dirs([str(self.watch_dir)], since_date="2026-12-01")
+
+        self.assertIsNone(defer_reason)
+        self.assertEqual(dataless_pending, 0)
+        self.assertTrue(first_edeadlk["raised"])
+        self.assertEqual(len(items), 1)
+        self.assertIn("recent-evicted.pdf", items[0][0])
+        self.assertEqual(items[0][2], b"%PDF-1.4\nrecent-body")
+
+        # If a recent dataless file still returns EDEADLK, skip it without blocking local PDFs!
+        local_pdf = self.write_pdf("local-ok.pdf", b"local-body", age_seconds=10.0)
+        local_real_st = local_pdf.stat()
+
+        def dataless_only_edeadlk(fd, n):
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) == (recent_real_st.st_dev, recent_real_st.st_ino):
+                raise OSError(errno_mod.EDEADLK, "Resource deadlock avoided")
+            return real_read(fd, n)
+
+        with patch.object(os, "fstat", side_effect=fake_fstat), \
+             patch.object(os, "read", side_effect=dataless_only_edeadlk), \
+             patch.object(sync_mod, "_request_icloud_download") as dl_mock:
+            items2, defer_reason2, dataless_pending2 = sync_mod.scan_watch_dirs(
+                [str(self.watch_dir)], since_date="2026-12-01", trigger_downloads=True
+            )
+
+        self.assertIsNone(defer_reason2)
+        self.assertEqual(dataless_pending2, 1)
+        dl_mock.assert_called_once()
+        self.assertEqual(len(items2), 1)
+        self.assertIn("local-ok.pdf", items2[0][0])
+        self.assertEqual(items2[0][2], b"%PDF-1.4\nlocal-body")
+        _ = local_real_st
+
     def test_chunking_over_50_and_clearing_alert_when_broken_pdf_removed(self):
         docs_by_bytes: dict[bytes, dict | None] = {}
         for i in range(55):

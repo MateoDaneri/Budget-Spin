@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -34,6 +35,9 @@ MAX_SECRET_BYTES = 512
 MAX_BATCH_SIZE = 50
 MTIME_SETTLE_SECONDS = 2.0
 EXTRACTOR_TIMEOUT_SECONDS = 15
+# macOS APFS FileProvider flag for iCloud Drive files evicted to cloud storage.
+SF_DATALESS = 0x40000000
+DATALESS_SINCE_BUFFER_DAYS = 35
 
 CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
@@ -755,14 +759,113 @@ def atomic_write_private(path: Path, content: bytes) -> None:
                 pass
 
 
-def scan_watch_dirs(watch_dirs: list[str], now_ts: float | None = None) -> tuple[list[tuple[str, str, bytes]], bool]:
+def _since_cutoff_ts(since_date: str | None) -> float | None:
+    if not since_date or not is_real_date(since_date):
+        return None
+    year, month, day = (int(part) for part in since_date.split("-"))
+    dt = datetime.datetime(year, month, day, tzinfo=datetime.timezone.utc)
+    cutoff = dt - datetime.timedelta(days=DATALESS_SINCE_BUFFER_DAYS)
+    return cutoff.timestamp()
+
+
+def _read_bounded_fd(fd: int, max_bytes: int) -> tuple[bytes | None, bool]:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            return None, True
+        chunks.append(chunk)
+    return b"".join(chunks), False
+
+
+def _read_verified_regular_pdf(
+    fd: int,
+    fpath: Path,
+    st: os.stat_result,
+    is_dataless: bool,
+) -> tuple[bytes | None, bool, str | None, bool]:
+    """Read a verified regular PDF file safely, handling macOS iCloud dataless files.
+
+    Returns (data_or_none, oversized, defer_reason, fd_was_closed).
+    Initial open uses O_NONBLOCK to avoid blocking on planted FIFOs; once fstat proves
+    S_ISREG, O_NONBLOCK is cleared. On macOS FileProvider EDEADLK, closes the initial
+    non-blocking fd first, then re-opens blocking and verifies identical (st_dev, st_ino).
+    """
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if nonblock:
+        try:
+            cur_flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            if cur_flags & nonblock:
+                fcntl.fcntl(fd, fcntl.F_SETFL, cur_flags & ~nonblock)
+        except OSError:
+            pass
+
+    try:
+        data, oversized = _read_bounded_fd(fd, MAX_PDF_BYTES)
+        return data, oversized, None, False
+    except OSError as exc:
+        if exc.errno not in (errno.EDEADLK, errno.EAGAIN):
+            return None, False, f"read_errno_{exc.errno}_dataless_{int(is_dataless)}", False
+
+    # Close initial O_NONBLOCK fd before re-opening blocking so FileProvider vnode
+    # materialization cannot contend with the non-blocking descriptor.
+    os.close(fd)
+    blocking_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd2: int | None = None
+    try:
+        fd2 = os.open(str(fpath), blocking_flags)
+        st2 = os.fstat(fd2)
+        if not stat.S_ISREG(st2.st_mode) or (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino):
+            return None, False, "inode_changed", True
+        data, oversized = _read_bounded_fd(fd2, MAX_PDF_BYTES)
+        return data, oversized, None, True
+    except OSError as exc:
+        return None, False, f"materialize_errno_{exc.errno}_dataless_{int(is_dataless)}", True
+    finally:
+        if fd2 is not None:
+            os.close(fd2)
+
+
+def _request_icloud_download(fpath: Path) -> None:
+    """Best-effort async download trigger for recent macOS iCloud dataless files."""
+    if sys.platform != "darwin" or not os.path.isfile("/usr/bin/brctl"):
+        return
+    try:
+        subprocess.run(
+            ["/usr/bin/brctl", "download", str(fpath)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def scan_watch_dirs(
+    watch_dirs: list[str],
+    now_ts: float | None = None,
+    since_date: str | None = None,
+    trigger_downloads: bool = False,
+) -> tuple[list[tuple[str, str, bytes]], str | None, int]:
     """Scan watchDirs for PDFs without following symlinks.
 
-    Returns ([(rel_key, file_sha256, pdf_bytes), ...], deferred_due_to_recent_mtime).
+    Returns ([(rel_key, file_sha256, pdf_bytes), ...], defer_reason_or_none, dataless_pending).
+    - Evicted macOS iCloud Drive dataless files older than (since_date - 35 days) are
+      skipped silently without triggering cloud downloads.
+    - Recent dataless files that cannot be materialized synchronously (EDEADLK) are
+      counted in dataless_pending (with optional best-effort `brctl download`) instead
+      of blocking already-downloaded local PDFs.
     """
     current_ts = time.time() if now_ts is None else now_ts
+    cutoff_ts = _since_cutoff_ts(since_date)
     items: list[tuple[str, str, bytes]] = []
     seen_real_keys: set[str] = set()
+    dataless_pending = 0
 
     for idx, watch_dir in enumerate(watch_dirs):
         base = Path(watch_dir)
@@ -785,12 +888,16 @@ def scan_watch_dirs(watch_dirs: list[str], now_ts: float | None = None) -> tuple
                     fd = os.open(str(fpath), flags)
                 except OSError:
                     continue
+                fd_closed = False
                 try:
                     st = os.fstat(fd)
                     if not stat.S_ISREG(st.st_mode):
                         continue
+                    is_dataless = bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+                    if is_dataless and cutoff_ts is not None and st.st_mtime < cutoff_ts:
+                        continue
                     if current_ts - st.st_mtime < MTIME_SETTLE_SECONDS:
-                        return [], True
+                        return [], "recent_mtime", dataless_pending
                     if st.st_size == 0 or st.st_size > MAX_PDF_BYTES:
                         # Record as unreadable marker (empty bytes) so parseFailures captures it.
                         rel = f"{idx}:{fpath.relative_to(base).as_posix()}"
@@ -798,32 +905,28 @@ def scan_watch_dirs(watch_dirs: list[str], now_ts: float | None = None) -> tuple
                             seen_real_keys.add(rel)
                             items.append((rel, f"oversized:{st.st_size}:{int(st.st_mtime)}", b""))
                         continue
-                    chunks: list[bytes] = []
-                    total = 0
-                    oversized = False
-                    while True:
-                        chunk = os.read(fd, 65536)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > MAX_PDF_BYTES:
-                            oversized = True
-                            break
-                        chunks.append(chunk)
+                    data, oversized, defer_reason, fd_closed = _read_verified_regular_pdf(fd, fpath, st, is_dataless)
+                    if defer_reason is not None:
+                        if is_dataless:
+                            dataless_pending += 1
+                            if trigger_downloads:
+                                _request_icloud_download(fpath)
+                            continue
+                        return [], defer_reason, dataless_pending
                     rel = f"{idx}:{fpath.relative_to(base).as_posix()}"
                     if rel in seen_real_keys:
                         continue
                     seen_real_keys.add(rel)
-                    if oversized:
-                        items.append((rel, f"oversized:{total}:{int(st.st_mtime)}", b""))
+                    if oversized or data is None:
+                        items.append((rel, f"oversized:{st.st_size}:{int(st.st_mtime)}", b""))
                     else:
-                        data = b"".join(chunks)
                         sha = hashlib.sha256(data).hexdigest()
                         items.append((rel, sha, data))
                 finally:
-                    os.close(fd)
+                    if not fd_closed:
+                        os.close(fd)
     items.sort(key=lambda entry: entry[0])
-    return items, False
+    return items, None, dataless_pending
 
 
 def compute_mapping_hash(config: dict) -> str:
@@ -912,9 +1015,14 @@ def run_sync(
             return 0, {"status": "locked"}
 
     try:
-        scanned, deferred = scan_watch_dirs(config["watchDirs"], now_ts=now_ts)
-        if deferred:
-            return 0, {"status": "deferred"}
+        scanned, defer_reason, dataless_pending = scan_watch_dirs(
+            config["watchDirs"],
+            now_ts=now_ts,
+            since_date=config["sinceDate"],
+            trigger_downloads=not dry_run,
+        )
+        if defer_reason is not None:
+            return 0, {"status": "deferred", "reason": defer_reason}
 
         mapping_hash = compute_mapping_hash(config)
         snapshot_hash = compute_snapshot_hash(mapping_hash, scanned)
@@ -929,7 +1037,7 @@ def run_sync(
             except ConfigError:
                 last_hash = ""
 
-        if not dry_run and not force and snapshot_hash == last_hash:
+        if not dry_run and not force and dataless_pending == 0 and snapshot_hash == last_hash:
             return 0, {"status": "unchanged"}
 
         cache: dict[str, str] = {}
@@ -986,10 +1094,21 @@ def run_sync(
                 "scanned": len(scanned),
                 "pending": len(pending_entries),
                 "skippedOld": len(skipped_old_shas),
+                "skippedDataless": dataless_pending,
                 "parseFailures": parse_failures,
                 "receipts": sanitized_items,
             }
             return 0, summary
+
+        # If only dataless iCloud files are still waiting to download and there are no
+        # local pending receipts or parse failures to send, avoid spamming empty POSTs.
+        if dataless_pending > 0 and not pending_entries and not parse_failures:
+            for file_sha in skipped_old_shas:
+                cache[file_sha] = mapping_hash
+            active_shas = {sha for _, sha, _ in scanned}
+            cache = {k: v for k, v in cache.items() if k in active_shas}
+            atomic_write_private(cache_path, json.dumps(cache, sort_keys=True).encode("utf-8"))
+            return 0, {"status": "dataless_pending", "skippedDataless": dataless_pending}
 
         # Split into chunks of <= MAX_BATCH_SIZE. Send parseFailures on final chunk.
         # Even when pending_entries is empty, send one batch if snapshot changed so
@@ -1040,7 +1159,9 @@ def run_sync(
         cache = {k: v for k, v in cache.items() if k in active_shas}
 
         atomic_write_private(cache_path, json.dumps(cache, sort_keys=True).encode("utf-8"))
-        atomic_write_private(last_hash_path, f"{snapshot_hash}\n".encode("utf-8"))
+        # Only advance last-synced.hash when no recent dataless iCloud files are pending.
+        if dataless_pending == 0:
+            atomic_write_private(last_hash_path, f"{snapshot_hash}\n".encode("utf-8"))
 
         return 0, {
             "status": "ok",
@@ -1049,6 +1170,7 @@ def run_sync(
             "skipped": total_skipped,
             "linked": total_linked,
             "linkWarnings": total_link_warnings,
+            "skippedDataless": dataless_pending,
             "parseFailures": parse_failures,
         }
     finally:
