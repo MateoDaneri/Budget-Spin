@@ -5,6 +5,7 @@ Run with: /usr/bin/python3 -m unittest discover -s tests/operational -v
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,6 +16,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -303,6 +305,158 @@ class ConfigAndTransportSecurityTest(unittest.TestCase):
             with self.assertRaises(sync_mod.TransportError):
                 sync_mod.post_receipt_batch("https://budget-spin.ts.local/api/ingest/receipts", BEARER_TOKEN, str(self.ca_file), "100.64.0.10", {"receipts": []})
 
+    def test_pinned_cert_sha256_config_validation_and_unverified_context_guard(self):
+        # Neither caCertPath nor pinnedCertSha256 -> ConfigError
+        self.write_config({"caCertPath": None, "pinnedCertSha256": None})
+        with self.assertRaises(sync_mod.ConfigError):
+            sync_mod.load_config(self.cfg_path)
+
+        # Malformed pinnedCertSha256 (short, uppercase, non-hex) -> ConfigError
+        for bad_pin in ["abc123", "A" * 64, "g" * 64, 12345]:
+            with self.subTest(bad_pin=bad_pin):
+                self.write_config({"caCertPath": None, "pinnedCertSha256": bad_pin})
+                with self.assertRaises(sync_mod.ConfigError):
+                    sync_mod.load_config(self.cfg_path)
+
+        # Valid pinnedCertSha256 alone (without caCertPath) -> accepted
+        synthetic_pin = "0" * 64
+        self.write_config({"caCertPath": None, "pinnedCertSha256": synthetic_pin})
+        cfg = sync_mod.load_config(self.cfg_path)
+        self.assertIsNone(cfg["caCertPath"])
+        self.assertEqual(cfg["pinnedCertSha256"], synthetic_pin)
+
+        # Non-PEM caCertPath paired with pinnedCertSha256 -> ConfigError
+        self.write_config({"caCertPath": str(self.ca_file), "pinnedCertSha256": synthetic_pin})
+        with self.assertRaises(sync_mod.ConfigError):
+            sync_mod.load_config(self.cfg_path)
+
+        # Defense-in-depth: unverified SSLContext without a pin must be rejected
+        unverified_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        unverified_ctx.check_hostname = False
+        unverified_ctx.verify_mode = ssl.CERT_NONE
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            sync_mod.PinnedTailscaleHTTPSConnection(
+                hostname="budget-spin.ts.local",
+                port=443,
+                verified_ip="100.64.0.10",
+                context=unverified_ctx,
+                pinned_cert_sha256=None,
+            )
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl binary not available")
+    def test_pinned_cert_sha256_accepts_match_and_blocks_mismatch_before_sending_token(self):
+        # Generate a self-signed leaf cert with CA:TRUE but WITHOUT keyCertSign
+        # (matching Traefik's self-signed cert profile that LibreSSL rejects as a CA).
+        cert_path = self.cfg_dir / "leaf.crt"
+        key_path = self.cfg_dir / "leaf.key"
+        cnf_path = self.cfg_dir / "openssl.cnf"
+        cnf_path.write_text(
+            "[req]\n"
+            "distinguished_name = dn\n"
+            "x509_extensions = v3_ext\n"
+            "prompt = no\n"
+            "[dn]\n"
+            "CN = *.ts.local\n"
+            "[v3_ext]\n"
+            "basicConstraints = critical, CA:TRUE\n"
+            "keyUsage = critical, digitalSignature, keyEncipherment\n"
+            "subjectAltName = DNS:budget-spin.ts.local, IP:127.0.0.1\n"
+        )
+        gen = subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(key_path), "-out", str(cert_path),
+                "-days", "1", "-config", str(cnf_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(gen.returncode, 0, gen.stderr)
+
+        der_bytes = ssl.PEM_cert_to_DER_cert(cert_path.read_text())
+        expected_pin = hashlib.sha256(der_bytes).hexdigest()
+        wrong_pin = ("1" if expected_pin[0] != "1" else "2") + expected_pin[1:]
+
+        # Config cross-check: matching caCertPath + pinnedCertSha256 succeeds; mismatch fails.
+        self.write_config({"caCertPath": str(cert_path), "pinnedCertSha256": expected_pin})
+        cfg = sync_mod.load_config(self.cfg_path)
+        self.assertEqual(cfg["pinnedCertSha256"], expected_pin)
+
+        self.write_config({"caCertPath": str(cert_path), "pinnedCertSha256": wrong_pin})
+        with self.assertRaises(sync_mod.ConfigError):
+            sync_mod.load_config(self.cfg_path)
+
+        # Start an ephemeral local TLS server on 127.0.0.1 and record any received bytes.
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        server_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+
+        def run_one_request(pin_to_use: str) -> tuple[bytes, tuple[int, dict | None] | Exception]:
+            received: list[bytes] = []
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            port = srv.getsockname()[1]
+            srv.listen(1)
+            srv.settimeout(5.0)
+
+            def serve_once():
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.settimeout(3.0)
+                        try:
+                            with server_ctx.wrap_socket(conn, server_side=True) as tls_conn:
+                                data = tls_conn.recv(8192)
+                                if data:
+                                    received.append(data)
+                                    body = b'{"ok":true,"inserted":0,"skipped":0,"linked":0,"conflicts":0,"linkWarnings":0}'
+                                    resp = (
+                                        b"HTTP/1.1 200 OK\r\n"
+                                        b"Content-Type: application/json\r\n"
+                                        + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                                        + b"Connection: close\r\n\r\n"
+                                        + body
+                                    )
+                                    tls_conn.sendall(resp)
+                        except (OSError, ssl.SSLError):
+                            pass
+                finally:
+                    srv.close()
+
+            t = threading.Thread(target=serve_once, daemon=True)
+            t.start()
+            try:
+                with patch.object(sync_mod, "resolve_and_verify_tailscale_ip", return_value="127.0.0.1"):
+                    res = sync_mod.post_receipt_batch(
+                        f"https://budget-spin.ts.local:{port}/api/ingest/receipts",
+                        BEARER_TOKEN,
+                        str(cert_path),
+                        "100.64.0.10",
+                        {"receipts": [], "parseFailures": {}},
+                        timeout=5.0,
+                        pinned_cert_sha256=pin_to_use,
+                    )
+                return b"".join(received), res
+            except Exception as exc:
+                return b"".join(received), exc
+            finally:
+                t.join(timeout=5.0)
+
+        # 1. Matching pin succeeds and delivers Authorization header.
+        wire_ok, res_ok = run_one_request(expected_pin)
+        self.assertIsInstance(res_ok, tuple)
+        self.assertEqual(res_ok[0], 200)
+        self.assertTrue(res_ok[1]["ok"])
+        self.assertIn(f"Authorization: Bearer {BEARER_TOKEN}".encode("utf-8"), wire_ok)
+
+        # 2. Mismatched pin fails closed BEFORE transmitting any HTTP bytes / Bearer token.
+        wire_bad, res_bad = run_one_request(wrong_pin)
+        self.assertIsInstance(res_bad, sync_mod.TransportError)
+        self.assertEqual(wire_bad, b"")
+        self.assertNotIn(BEARER_TOKEN.encode("utf-8"), wire_bad)
+
 
 class SyncWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -355,7 +509,7 @@ class SyncWorkflowTest(unittest.TestCase):
     def test_dry_run_sanitized_no_network_no_state(self):
         self.write_pdf("private-filename-nov.pdf", b"receipt-1")
         post_called = False
-        def fake_post(*args):
+        def fake_post(*args, **_kwargs):
             nonlocal post_called
             post_called = True
             return 200, {"ok": True}
@@ -380,7 +534,7 @@ class SyncWorkflowTest(unittest.TestCase):
         code, summary = sync_mod.run_sync(
             self.cfg_path,
             extractor_fn=lambda _: make_itau_pagos_doc(),
-            post_fn=lambda *_: (200, {"ok": True}),
+            post_fn=lambda *_, **__: (200, {"ok": True}),
         )
         self.assertEqual(code, 0)
         self.assertEqual(summary["status"], "deferred")
@@ -467,12 +621,15 @@ class SyncWorkflowTest(unittest.TestCase):
         docs_by_bytes[broken.read_bytes()] = None
 
         sent_batches: list[dict] = []
-        def fake_post(_ep, _tok, _ca, _ip, payload):
+        seen_pins: list[str | None] = []
+        def fake_post(_ep, _tok, _ca, _ip, payload, pinned_cert_sha256=None):
             sent_batches.append(payload)
+            seen_pins.append(pinned_cert_sha256)
             return 200, {"ok": True, "inserted": len(payload["receipts"]), "skipped": 0, "linked": len(payload["receipts"]), "conflicts": 0, "linkWarnings": 0}
 
         code, summary = sync_mod.run_sync(self.cfg_path, extractor_fn=lambda b: docs_by_bytes[b], post_fn=fake_post)
         self.assertEqual(code, 0)
+        self.assertEqual(seen_pins, [None, None])
         self.assertEqual(len(sent_batches), 2)
         self.assertEqual(len(sent_batches[0]["receipts"]), 50)
         self.assertEqual(sent_batches[0]["parseFailures"], {})
@@ -499,10 +656,29 @@ class SyncWorkflowTest(unittest.TestCase):
                 code, _ = sync_mod.run_sync(
                     self.cfg_path,
                     extractor_fn=lambda _: make_itau_pagos_doc(),
-                    post_fn=lambda *_: (status_code, resp),
+                    post_fn=lambda *_, **__: (status_code, resp),
                 )
                 self.assertEqual(code, 1)
                 self.assertFalse((self.state_dir / "last-synced.hash").exists())
+
+    def test_run_sync_forwards_pinned_cert_sha256_to_post_fn(self):
+        synthetic_pin = "a" * 64
+        raw_cfg = json.loads(self.cfg_path.read_text())
+        raw_cfg["caCertPath"] = None
+        raw_cfg["pinnedCertSha256"] = synthetic_pin
+        self.cfg_path.write_text(json.dumps(raw_cfg))
+        os.chmod(self.cfg_path, 0o600)
+        self.write_pdf("pinned.pdf", b"pinned-body")
+
+        received_pins: list[str | None] = []
+        def fake_post(_ep, _tok, _ca, _ip, _payload, pinned_cert_sha256=None):
+            received_pins.append(pinned_cert_sha256)
+            return 200, {"ok": True, "inserted": 1, "skipped": 0, "linked": 1, "conflicts": 0, "linkWarnings": 0}
+
+        code, summary = sync_mod.run_sync(self.cfg_path, extractor_fn=lambda _: make_itau_pagos_doc(), post_fn=fake_post)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(received_pins, [synthetic_pin])
 
 
 class ProviderSecretInstallerAndSwiftE2ETest(unittest.TestCase):
