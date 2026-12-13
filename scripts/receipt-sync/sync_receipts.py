@@ -37,7 +37,9 @@ MTIME_SETTLE_SECONDS = 2.0
 EXTRACTOR_TIMEOUT_SECONDS = 15
 # macOS APFS FileProvider flag for iCloud Drive files evicted to cloud storage.
 SF_DATALESS = 0x40000000
-DATALESS_SINCE_BUFFER_DAYS = 35
+# Receipt PDFs created more than 2 days before sinceDate cannot represent payments
+# made on or after sinceDate (2-day cushion covers timezone offsets and clock skew).
+SINCE_MTIME_BUFFER_DAYS = 2
 
 CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
@@ -45,8 +47,8 @@ CERT_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
 KNOWN_PLACEHOLDERS = frozenset({"replace-with-a-long-random-token"})
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-DMY_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
-DGI_DT_RE = re.compile(r"^(\d{2}):(\d{2})\s*-\s*(\d{2})/(\d{2})/(\d{4})$")
+DMY_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
+DGI_DT_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*-\s*(\d{1,2})/(\d{1,2})/(\d{4})$")
 DGI_SUCCESS_RE = re.compile(r"^El pago a DGI ha sido realizad[oa] con éxito\.$", re.IGNORECASE)
 DGI_NARRATIVE_RE = re.compile(
     r"Se debitaron\s+(\$|U\$S|USD|UYU)\s+([0-9.,]+)\s+de la\s+"
@@ -195,8 +197,9 @@ def parse_dgi_datetime_to_local_date(raw: str) -> str | None:
     if not m:
         return None
     hour, minute = int(m.group(1)), int(m.group(2))
-    day, month, year = int(m.group(3)), int(m.group(4)), int(m.group(5))
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+    second = int(m.group(3)) if m.group(3) is not None else 0
+    day, month, year = int(m.group(4)), int(m.group(5)), int(m.group(6))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
         return None
     try:
         d = datetime.date(year, month, day)
@@ -861,7 +864,7 @@ def _since_cutoff_ts(since_date: str | None) -> float | None:
         return None
     year, month, day = (int(part) for part in since_date.split("-"))
     dt = datetime.datetime(year, month, day, tzinfo=datetime.timezone.utc)
-    cutoff = dt - datetime.timedelta(days=DATALESS_SINCE_BUFFER_DAYS)
+    cutoff = dt - datetime.timedelta(days=SINCE_MTIME_BUFFER_DAYS)
     return cutoff.timestamp()
 
 
@@ -952,8 +955,9 @@ def scan_watch_dirs(
     """Scan watchDirs for PDFs without following symlinks.
 
     Returns ([(rel_key, file_sha256, pdf_bytes), ...], defer_reason_or_none, dataless_pending).
-    - Evicted macOS iCloud Drive dataless files older than (since_date - 35 days) are
-      skipped silently without triggering cloud downloads.
+    - Historical PDFs (local or evicted macOS iCloud dataless) whose mtime is earlier
+      than (since_date - 2 days) are skipped silently without triggering downloads or
+      parseFailures alerts.
     - Recent dataless files that cannot be materialized synchronously (EDEADLK) are
       counted in dataless_pending (with optional best-effort `brctl download`) instead
       of blocking already-downloaded local PDFs.
@@ -1021,7 +1025,7 @@ def scan_watch_dirs(
                     if not stat.S_ISREG(st.st_mode):
                         continue
                     is_dataless = bool(getattr(st, "st_flags", 0) & SF_DATALESS)
-                    if is_dataless and cutoff_ts is not None and st.st_mtime < cutoff_ts:
+                    if cutoff_ts is not None and st.st_mtime < cutoff_ts:
                         continue
                     if current_ts - st.st_mtime < MTIME_SETTLE_SECONDS:
                         return [], "recent_mtime", dataless_pending

@@ -176,6 +176,12 @@ class ReceiptParsersTest(unittest.TestCase):
         self.assertEqual(sync_mod.shift_month("2026-01", -1), "2025-12")
         self.assertEqual(sync_mod.shift_month("2026-12", 1), "2027-01")
 
+    def test_single_digit_dates_and_dgi_seconds_parsed_strictly(self):
+        self.assertEqual(sync_mod.parse_dmy_date("9/12/2026"), "2026-12-09")
+        self.assertEqual(sync_mod.parse_dgi_datetime_to_local_date("9:05:12 - 9/12/2026"), "2026-12-09")
+        self.assertIsNone(sync_mod.parse_dgi_datetime_to_local_date("9:05:60 - 9/12/2026"))
+        self.assertIsNone(sync_mod.parse_dmy_date("31/2/2026"))
+
     def test_parse_itau_dgi_handles_subpoint_y_jitter_in_narrative(self):
         doc = make_itau_dgi_doc()
         # Split the narrative into two segments with slight vertical jitter (+0.3 pt on right half).
@@ -725,6 +731,37 @@ class SyncWorkflowTest(unittest.TestCase):
         os.symlink(self.watch_dir, sym_watch)
         with self.assertRaises(sync_mod.WatchDirError):
             sync_mod.scan_watch_dirs([str(sym_watch)])
+
+    def test_local_historical_pdf_before_since_date_is_skipped_without_parse_failure(self):
+        raw_cfg = json.loads(self.cfg_path.read_text())
+        raw_cfg["sinceDate"] = "2026-12-01"
+        self.cfg_path.write_text(json.dumps(raw_cfg))
+        os.chmod(self.cfg_path, 0o600)
+
+        # Unparseable historical PDF from Nov 10 (21 days before sinceDate) -> skipped cleanly.
+        old_broken = self.watch_dir / "historical-nov.pdf"
+        old_broken.write_bytes(b"%PDF-1.4\nlegacy-format")
+        nov10_ts = 1794342000.0  # 2026-11-10
+        os.utime(old_broken, (nov10_ts, nov10_ts))
+
+        # Valid recent PDF from Dec 12 -> imported cleanly with zero parseFailures.
+        recent_ok = self.write_pdf("recent-dec.pdf", b"recent-ok", age_seconds=10.0)
+        sent_batches: list[dict] = []
+
+        def fake_post(_ep, _tok, _ca, _ip, payload, pinned_cert_sha256=None):
+            sent_batches.append(payload)
+            return 200, {"ok": True, "inserted": len(payload["receipts"]), "skipped": 0, "linked": len(payload["receipts"]), "conflicts": 0, "linkWarnings": 0}
+
+        code, summary = sync_mod.run_sync(
+            self.cfg_path,
+            extractor_fn=lambda b: make_itau_pagos_doc(fecha="12/12/2026") if b == recent_ok.read_bytes() else None,
+            post_fn=fake_post,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["parseFailures"], {})
+        self.assertEqual(len(sent_batches), 1)
+        self.assertEqual(len(sent_batches[0]["receipts"]), 1)
+        self.assertEqual(sent_batches[0]["parseFailures"], {})
 
 
 class ProviderSecretInstallerAndSwiftE2ETest(unittest.TestCase):
