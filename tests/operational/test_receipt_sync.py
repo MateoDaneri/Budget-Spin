@@ -680,6 +680,52 @@ class SyncWorkflowTest(unittest.TestCase):
         self.assertEqual(summary["status"], "ok")
         self.assertEqual(received_pins, [synthetic_pin])
 
+    def test_watch_dir_tcc_permission_denied_fails_closed_without_wiping_state(self):
+        import errno as errno_mod
+
+        self.write_pdf("ok.pdf", b"ok-body")
+        post_calls: list[dict] = []
+
+        def fake_post(_ep, _tok, _ca, _ip, payload, pinned_cert_sha256=None):
+            post_calls.append(payload)
+            return 200, {"ok": True, "inserted": len(payload["receipts"]), "skipped": 0, "linked": len(payload["receipts"]), "conflicts": 0, "linkWarnings": 0}
+
+        code, _ = sync_mod.run_sync(self.cfg_path, extractor_fn=lambda _: make_itau_pagos_doc(), post_fn=fake_post)
+        self.assertEqual(code, 0)
+        orig_hash = (self.state_dir / "last-synced.hash").read_text()
+        orig_cache = (self.state_dir / "synced-files.json").read_text()
+        post_calls.clear()
+
+        # Simulate macOS TCC EPERM on os.listdir(watchDir) when launched from launchd.
+        with patch.object(os, "listdir", side_effect=PermissionError(errno_mod.EPERM, "Operation not permitted")):
+            with self.assertRaises(sync_mod.WatchDirError) as ctx:
+                sync_mod.run_sync(self.cfg_path, extractor_fn=lambda _: make_itau_pagos_doc(), post_fn=fake_post)
+            self.assertNotIn(str(self.watch_dir), str(ctx.exception))
+
+        # Must NOT send a fake empty batch or wipe state files!
+        self.assertEqual(post_calls, [])
+        self.assertEqual((self.state_dir / "last-synced.hash").read_text(), orig_hash)
+        self.assertEqual((self.state_dir / "synced-files.json").read_text(), orig_cache)
+
+        # Simulate EPERM during nested os.walk traversal.
+        def fake_walk(_top, followlinks=False, onerror=None):
+            if onerror is not None:
+                onerror(PermissionError(errno_mod.EPERM, "Operation not permitted"))
+            return iter([])
+
+        with patch.object(os, "walk", side_effect=fake_walk):
+            with self.assertRaises(sync_mod.WatchDirError):
+                sync_mod.scan_watch_dirs([str(self.watch_dir)])
+
+        # Simulate missing or symlinked watchDir -> WatchDirError (fail closed).
+        with self.assertRaises(sync_mod.WatchDirError):
+            sync_mod.scan_watch_dirs([str(self.tmp / "nonexistent-dir")])
+
+        sym_watch = self.tmp / "sym-watch"
+        os.symlink(self.watch_dir, sym_watch)
+        with self.assertRaises(sync_mod.WatchDirError):
+            sync_mod.scan_watch_dirs([str(sym_watch)])
+
 
 class ProviderSecretInstallerAndSwiftE2ETest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node binary not available")

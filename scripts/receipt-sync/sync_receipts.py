@@ -81,6 +81,10 @@ class TransportError(Exception):
     pass
 
 
+class WatchDirError(Exception):
+    pass
+
+
 def identity_text(value: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).strip()).lower()
 
@@ -962,9 +966,35 @@ def scan_watch_dirs(
 
     for idx, watch_dir in enumerate(watch_dirs):
         base = Path(watch_dir)
-        if not base.exists() or not base.is_dir() or base.is_symlink():
-            continue
-        for root, dirs, files in os.walk(base, followlinks=False):
+        try:
+            base_st = os.lstat(base)
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EACCES):
+                raise WatchDirError(
+                    f"Permission denied accessing watchDir[{idx}] (check macOS Privacy & Security / TCC)."
+                ) from exc
+            raise WatchDirError(
+                f"watchDir[{idx}] is missing or inaccessible (errno {exc.errno})."
+            ) from exc
+        if stat.S_ISLNK(base_st.st_mode) or not stat.S_ISDIR(base_st.st_mode):
+            raise WatchDirError(f"watchDir[{idx}] must be a real directory (not a symlink).")
+        try:
+            os.listdir(base)
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EACCES):
+                raise WatchDirError(
+                    f"Permission denied listing watchDir[{idx}] (check macOS Privacy & Security / TCC)."
+                ) from exc
+            raise WatchDirError(f"Failed to list watchDir[{idx}] (errno {exc.errno}).") from exc
+
+        def _on_walk_error(walk_exc: OSError, _idx: int = idx) -> None:
+            if walk_exc.errno in (errno.EPERM, errno.EACCES):
+                raise WatchDirError(
+                    f"Permission denied traversing watchDir[{_idx}] (check macOS Privacy & Security / TCC)."
+                ) from walk_exc
+            raise WatchDirError(f"Failed traversing watchDir[{_idx}] (errno {walk_exc.errno}).") from walk_exc
+
+        for root, dirs, files in os.walk(base, followlinks=False, onerror=_on_walk_error):
             # Prune hidden dirs and symlinked subdirs.
             dirs[:] = sorted(
                 d for d in dirs
@@ -979,7 +1009,11 @@ def scan_watch_dirs(
                 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                 try:
                     fd = os.open(str(fpath), flags)
-                except OSError:
+                except OSError as exc:
+                    if exc.errno in (errno.EPERM, errno.EACCES):
+                        raise WatchDirError(
+                            f"Permission denied opening PDF in watchDir[{idx}] (check macOS Privacy & Security / TCC)."
+                        ) from exc
                     continue
                 fd_closed = False
                 try:
@@ -1288,7 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         code, summary = run_sync(Path(os.path.expanduser(args.config)), dry_run=args.dry_run, force=args.force)
-    except (ConfigError, TransportError) as exc:
+    except (ConfigError, TransportError, WatchDirError) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
         return 1
 
