@@ -3,14 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { isNavLinkActive, navLinks, type NavIconKey } from "./nav-config";
-import { ActivityIcon, CommitmentsIcon, OverviewIcon, PlansIcon, SettingsIcon, SpendingIcon } from "./ui/Icons";
+import { ActivityIcon, CommitmentsIcon, OverviewIcon, PlansIcon, SettingsIcon } from "./ui/Icons";
 
 function NavIcon({ icon }: { icon: NavIconKey }) {
   switch (icon) {
     case "overview":
       return <OverviewIcon size={16} />;
-    case "spending":
-      return <SpendingIcon size={16} />;
     case "commitments":
       return <CommitmentsIcon size={16} />;
     case "activity":

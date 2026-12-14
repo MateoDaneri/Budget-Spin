@@ -121,3 +121,21 @@ export function LogoutIcon({ size = 15, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function PanelLeftIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18" />
+    </svg>
+  );
+}
+
+export function PanelRightIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M15 3v18" />
+    </svg>
+  );
+}

@@ -45,8 +45,8 @@ const VALID_FILTERS: ReadonlySet<string> = new Set([
 
 type Props = {
   searchParams?:
-    | { tab?: string; filter?: string; month?: string; error?: string }
-    | Promise<{ tab?: string; filter?: string; month?: string; error?: string }>;
+    | { tab?: string; filter?: string; month?: string; q?: string; error?: string }
+    | Promise<{ tab?: string; filter?: string; month?: string; q?: string; error?: string }>;
 };
 
 export default async function TransactionsPage({ searchParams }: Props) {
@@ -58,6 +58,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
   const initialFilter: BankFilter =
     params.filter && VALID_FILTERS.has(params.filter) ? (params.filter as BankFilter) : "all";
   const month = params.month && MONTH_RE.test(params.month) ? params.month : currentMonthKey();
+  const initialQuery = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
   const errorBanner = formErrorMessage(params.error);
 
   const currencies = listCurrencies();
@@ -205,9 +206,10 @@ export default async function TransactionsPage({ searchParams }: Props) {
 
   return (
     <ActivityWorkspace
-      key={`${month}:${tab}:${initialFilter}`}
+      key={`${month}:${tab}:${initialFilter}:${initialQuery}`}
       tab={tab}
       initialFilter={initialFilter}
+      initialQuery={initialQuery}
       month={month}
       monthLabel={formatMonthLabel(month)}
       currencies={currencies}
