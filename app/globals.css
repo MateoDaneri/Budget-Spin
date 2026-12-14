@@ -328,6 +328,14 @@ button {
   gap: 16px;
 }
 
+/* Direct children with overflow:hidden (e.g. .list-group) must never shrink
+   below their natural height inside scrollable flex columns. */
+.split-center > *,
+.split-inspector > *,
+.ws-single > * {
+  flex-shrink: 0;
+}
+
 .inspector-mobile-header {
   display: none;
 }

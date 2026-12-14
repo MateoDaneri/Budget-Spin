@@ -752,14 +752,28 @@ function CommitmentDetailInspector({
                           : "No matching payment detected yet."}
                     </div>
                   )}
-                  <button
-                    type="button"
-                    className={`btn ${row.paidAt ? "btn-secondary" : "btn-primary"} btn-sm`}
-                    disabled={isPending}
-                    onClick={() => onTogglePaid(c.id, Boolean(row.paidAt), c.name)}
-                  >
-                    {row.paidAt ? "Mark pending" : "Mark paid manually"}
-                  </button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className={`btn ${row.paidAt ? "btn-secondary" : "btn-primary"} btn-sm`}
+                      disabled={isPending}
+                      onClick={() => onTogglePaid(c.id, Boolean(row.paidAt), c.name)}
+                    >
+                      {row.paidAt ? "Mark pending" : "Mark paid manually"}
+                    </button>
+                    {!c.isCardPayment && rules.filter((r) => r.isActive).length === 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setRuleKind("transfer");
+                          setAddingRule(true);
+                        }}
+                      >
+                        + Add detection rule
+                      </button>
+                    ) : null}
+                  </div>
                 </>
               )}
             </>
