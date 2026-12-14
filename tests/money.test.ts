@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Currency } from "@/src/db/repository";
 import { formatDisplayMoney, formatDisplayMoneyFromBase, formatDisplayMoneyFromUyu } from "@/src/finance/display-money";
 import { parseFrankfurterRate } from "@/src/finance/fx-rate";
-import { parseMoneyToMinor, parseSignedMoneyToMinor, toBaseMinor } from "@/src/finance/money";
+import { formatMoney, parseMoneyToMinor, parseSignedMoneyToMinor, toBaseMinor } from "@/src/finance/money";
 
 const uyu: Currency = {
   code: "UYU",
@@ -48,11 +48,22 @@ describe("money conversion", () => {
   });
 });
 
+describe("formatMoney", () => {
+  it("formats UYU with $ and USD with USD prefix, preserving sign", () => {
+    expect(formatMoney(3000000, uyu)).toBe("$30,000.00");
+    expect(formatMoney(-5850000, uyu)).toBe("-$58,500.00");
+    expect(formatMoney(0, uyu)).toBe("$0.00");
+    expect(formatMoney(17477, usd)).toBe("USD\u00a0174.77");
+    expect(formatMoney(-100000, usd)).toBe("-USD\u00a01,000.00");
+    expect(formatMoney(1000000, ars)).toBe("ARS\u00a010,000.00");
+  });
+});
+
 describe("display money", () => {
   it("starts base-normalized amounts in UYU and keeps USD as a cycle option", () => {
     expect(formatDisplayMoneyFromUyu({ amountMinor: 4000000, context: { currencies: [uyu, usd], usdToUyuRate: 40 } })).toEqual([
-      { currencyCode: "UYU", value: "UYU 40,000.00" },
-      { currencyCode: "USD", value: "$1,000.00" }
+      { currencyCode: "UYU", value: "$40,000.00" },
+      { currencyCode: "USD", value: "USD\u00a01,000.00" }
     ]);
   });
 
@@ -65,9 +76,9 @@ describe("display money", () => {
         context: { currencies: [uyu, usd, ars], usdToUyuRate: 40 }
       })
     ).toEqual([
-      { currencyCode: "ARS", value: "ARS 10,000.00" },
-      { currencyCode: "USD", value: "$10.00" },
-      { currencyCode: "UYU", value: "UYU 400.00" }
+      { currencyCode: "ARS", value: "ARS\u00a010,000.00" },
+      { currencyCode: "USD", value: "USD\u00a010.00" },
+      { currencyCode: "UYU", value: "$400.00" }
     ]);
   });
 
@@ -81,8 +92,8 @@ describe("display money", () => {
         context: { currencies: [uyu, usd], usdToUyuRate: 40 }
       })
     ).toEqual([
-      { currencyCode: "USD", value: "$2,000.00" },
-      { currencyCode: "UYU", value: "UYU 80,200.00" }
+      { currencyCode: "USD", value: "USD\u00a02,000.00" },
+      { currencyCode: "UYU", value: "$80,200.00" }
     ]);
   });
 
@@ -97,8 +108,8 @@ describe("display money", () => {
         context: { currencies: [uyu, usd], usdToUyuRate: 40 }
       })
     ).toEqual([
-      { currencyCode: "USD", value: "$2,000.00" },
-      { currencyCode: "UYU", value: "UYU 80,200.00" }
+      { currencyCode: "USD", value: "USD\u00a02,000.00" },
+      { currencyCode: "UYU", value: "$80,200.00" }
     ]);
   });
 });

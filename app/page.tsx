@@ -19,6 +19,7 @@ import {
   latestItauIngestRun,
   latestReceiptIngestRun,
   listBalanceAdjustments,
+  listCardPayments,
   listCardStatements,
   listContacts,
   listCurrencies,
@@ -28,7 +29,12 @@ import {
 } from "@/src/db/repository";
 import { calculateActualMonth, suggestPairs } from "@/src/finance/actual-spending";
 import { balanceByCurrency, monthlyNetByCurrency } from "@/src/finance/cash-position";
-import { categorySpendFromContributions, commitmentsForMonth } from "@/src/finance/commitments";
+import {
+  categorySpendFromContributions,
+  commitmentsForMonth,
+  deductCardBilledCommitments,
+  detectCardBilledCommitmentIds
+} from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths } from "@/src/finance/dates";
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
 import { calculateMonthMetrics } from "@/src/finance/metrics";
@@ -52,13 +58,9 @@ export default async function DashboardPage({ searchParams }: Props) {
   const displayMoneyContext = await getDisplayMoneyContext(currencies);
   const incomes = listIncomeItems();
   const budgetedCommitments = listBudgetedCommitments();
-  const metrics = calculateMonthMetrics({
-    month,
-    incomes,
-    expenses: budgetedCommitments,
-    currencies,
-    baseCurrency
-  });
+  const allCommitments = listCommitments(true);
+  const commitmentRules = listCommitmentRules();
+  const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
 
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
   const splitwiseImport = listSplitwiseImports(Number.MAX_SAFE_INTEGER);
@@ -67,9 +69,29 @@ export default async function DashboardPage({ searchParams }: Props) {
   const confirmations = listPairConfirmations();
   const minorUnits = new Map(currencies.map((c) => [c.code, c.minorUnit]));
 
+  const cardBilledIds = detectCardBilledCommitmentIds({
+    commitments: allCommitments,
+    rules: commitmentRules,
+    transactions,
+    ownDestinations
+  });
+  const adjustedMonthCommitments = deductCardBilledCommitments({
+    month,
+    budgetedCommitments,
+    cardBilledIds
+  }).adjusted;
+
+  const metrics = calculateMonthMetrics({
+    month,
+    incomes,
+    expenses: adjustedMonthCommitments,
+    currencies,
+    baseCurrency
+  });
+
   const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations);
   const suggestions = suggestPairs(month, transactions, shared, minorUnits, exclusions, confirmations);
-  const planComparison = comparePlanWithObserved(plannedExpenseByCurrency(month, budgetedCommitments), actual.totals);
+  const planComparison = comparePlanWithObserved(plannedExpenseByCurrency(month, adjustedMonthCommitments), actual.totals);
 
   const realNet = monthlyNetByCurrency(month, incomes, actual);
   const { balances, quality } = balanceByCurrency({
@@ -107,18 +129,19 @@ export default async function DashboardPage({ searchParams }: Props) {
     });
 
   // Commitments month rows for Needs Attention + Inspector Summary.
-  const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
+  const cardPaidDates = listCardPayments(month);
   const commitmentRows = commitmentsForMonth({
     month,
     today,
-    commitments: listCommitments(true),
+    commitments: allCommitments,
     cycles: listCommitmentCycles(),
-    rules: listCommitmentRules(),
+    rules: commitmentRules,
     links: listCommitmentPaymentLinks(),
     transactions,
     ownDestinations,
-    categorySpendByCurrency: categorySpend
+    categorySpendByCurrency: categorySpend,
+    cardPaidDates
   });
 
   const manualRows = commitmentRows.filter((r) => r.commitment.paymentMode === "manual");
@@ -189,7 +212,13 @@ export default async function DashboardPage({ searchParams }: Props) {
   }));
 
   const trendMetrics = trailingMonths(month, 6).map((m) =>
-    calculateMonthMetrics({ month: m, incomes, expenses: budgetedCommitments, currencies, baseCurrency })
+    calculateMonthMetrics({
+      month: m,
+      incomes,
+      expenses: deductCardBilledCommitments({ month: m, budgetedCommitments, cardBilledIds }).adjusted,
+      currencies,
+      baseCurrency
+    })
   );
   const maxTrend = Math.max(
     ...trendMetrics.flatMap((m) => [m.incomeBaseMinor, m.expenseBaseMinor + m.optionalExpenseBaseMinor]),

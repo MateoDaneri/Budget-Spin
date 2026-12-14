@@ -1,4 +1,5 @@
-import type { Currency, FinancialPlan, IncomeItem, PlanItem, RecurringExpense } from "@/src/db/repository";
+import type { Currency, FinancialPlan, IncomeItem, PlanItem } from "@/src/db/repository";
+import { deductCardBilledCommitments, type BudgetedCommitment } from "./commitments";
 import { addMonths, currentMonthKey } from "./dates";
 import { calculateMonthMetrics } from "./metrics";
 import { toBaseMinor } from "./money";
@@ -30,7 +31,8 @@ export function calculatePlanProjection(input: {
   plan: FinancialPlan;
   items: PlanItem[];
   incomes: IncomeItem[];
-  expenses: RecurringExpense[];
+  expenses: BudgetedCommitment[];
+  cardBilledIds?: ReadonlySet<number>;
   currencies: Currency[];
   baseCurrency: Currency;
   currentMonth?: string;
@@ -57,10 +59,18 @@ export function calculatePlanProjection(input: {
   const monthlyInputs: PlanMonthlyInput[] = [];
 
   for (const month of monthsToTarget) {
+    const monthExpenses =
+      input.cardBilledIds && input.cardBilledIds.size > 0
+        ? deductCardBilledCommitments({
+            month,
+            budgetedCommitments: input.expenses,
+            cardBilledIds: input.cardBilledIds
+          }).adjusted
+        : input.expenses;
     const metrics = calculateMonthMetrics({
       month,
       incomes: input.incomes,
-      expenses: input.expenses,
+      expenses: monthExpenses,
       currencies: input.currencies,
       baseCurrency: input.baseCurrency
     });

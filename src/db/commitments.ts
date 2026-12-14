@@ -4,6 +4,7 @@ import {
   matchesObservationalRule,
   matchesStrictRule,
   validateCommitmentRules,
+  type BudgetedCommitment,
   type BudgetRole,
   type Commitment,
   type CommitmentCycle,
@@ -27,8 +28,7 @@ import {
   migrate,
   type CustomRecurrenceAnchor,
   type CustomRecurrenceUnit,
-  type Frequency,
-  type RecurringExpense
+  type Frequency
 } from "./repository";
 
 function isRealCalendarDate(value: string): boolean {
@@ -114,6 +114,7 @@ type CommitmentRowRecord = {
   start_date: string;
   end_date: string | null;
   is_active: number;
+  is_card_payment: number;
   legacy_bill_id: number | null;
   legacy_expense_id: number | null;
   created_at: string;
@@ -144,6 +145,7 @@ function mapCommitmentRow(row: CommitmentRowRecord): Commitment {
     startDate: row.start_date,
     endDate: row.end_date,
     isActive: row.is_active === 1,
+    isCardPayment: row.is_card_payment === 1,
     legacyBillId: row.legacy_bill_id,
     legacyExpenseId: row.legacy_expense_id,
     createdAt: row.created_at,
@@ -164,7 +166,7 @@ export function listCommitments(includeInactive = true): Commitment[] {
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
-        c.due_day, c.start_date, c.end_date, c.is_active,
+        c.due_day, c.start_date, c.end_date, c.is_active, c.is_card_payment,
         c.legacy_bill_id, c.legacy_expense_id, c.created_at, c.updated_at
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
@@ -189,7 +191,7 @@ export function getCommitment(id: number): Commitment | null {
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
-        c.due_day, c.start_date, c.end_date, c.is_active,
+        c.due_day, c.start_date, c.end_date, c.is_active, c.is_card_payment,
         c.legacy_bill_id, c.legacy_expense_id, c.created_at, c.updated_at
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
@@ -206,7 +208,7 @@ export function getCommitment(id: number): Commitment | null {
  * `calculateMonthMetrics`, `plannedExpenseByCurrency`, and `calculatePlanProjection`
  * consume Commitments as the sole runtime source of truth.
  */
-export function listBudgetedCommitments(): RecurringExpense[] {
+export function listBudgetedCommitments(): BudgetedCommitment[] {
   migrate();
   const defaultGroupId = getDefaultExpenseGroupId();
   const rows = getDb()
@@ -218,7 +220,7 @@ export function listBudgetedCommitments(): RecurringExpense[] {
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
-        c.start_date, c.end_date, c.is_active
+        c.start_date, c.end_date, c.is_active, c.is_card_payment
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
       LEFT JOIN expense_groups g ON g.id = c.group_id
@@ -250,6 +252,7 @@ export function listBudgetedCommitments(): RecurringExpense[] {
     start_date: string;
     end_date: string | null;
     is_active: number;
+    is_card_payment: number;
   }>;
 
   return rows.map((row) => ({
@@ -273,6 +276,7 @@ export function listBudgetedCommitments(): RecurringExpense[] {
     startDate: row.start_date,
     endDate: row.end_date,
     isActive: row.is_active === 1,
+    isCardPayment: row.is_card_payment === 1,
     matchKey: null
   }));
 }
@@ -296,6 +300,7 @@ export type SaveCommitmentInput = {
   dueDay?: number | null;
   startDate?: string;
   endDate?: string | null;
+  isCardPayment?: boolean;
 };
 
 export function saveCommitment(input: SaveCommitmentInput): number {
@@ -389,6 +394,7 @@ export function saveCommitment(input: SaveCommitmentInput): number {
   }
 
   const custom = validateCustomRecurrence(input, frequency);
+  const isCardPayment = input.paymentMode === "manual" && Boolean(input.isCardPayment) ? 1 : 0;
   const now = new Date().toISOString();
 
   db.exec("BEGIN IMMEDIATE");
@@ -407,7 +413,7 @@ export function saveCommitment(input: SaveCommitmentInput): number {
           currency_code = ?, amount_minor = ?, fx_rate_to_base = ?, frequency = ?,
           custom_interval = ?, custom_unit = ?, custom_anchor = ?,
           custom_day_of_month = ?, custom_day_of_week = ?,
-          due_day = ?, start_date = ?, end_date = ?, updated_at = ?
+          due_day = ?, start_date = ?, end_date = ?, is_card_payment = ?, updated_at = ?
         WHERE id = ? AND user_id = ?
       `).run(
         name,
@@ -427,6 +433,7 @@ export function saveCommitment(input: SaveCommitmentInput): number {
         dueDay,
         startDate,
         endDate,
+        isCardPayment,
         now,
         input.id,
         LOCAL_USER_ID
@@ -459,9 +466,9 @@ export function saveCommitment(input: SaveCommitmentInput): number {
           user_id, name, payment_mode, budget_role, category_id, group_id,
           currency_code, amount_minor, fx_rate_to_base, frequency,
           custom_interval, custom_unit, custom_anchor, custom_day_of_month, custom_day_of_week,
-          due_day, start_date, end_date, is_active, created_at, updated_at
+          due_day, start_date, end_date, is_active, created_at, updated_at, is_card_payment
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
       `)
       .run(
         LOCAL_USER_ID,
@@ -483,7 +490,8 @@ export function saveCommitment(input: SaveCommitmentInput): number {
         startDate,
         endDate,
         now,
-        now
+        now,
+        isCardPayment
       );
 
     db.exec("COMMIT");

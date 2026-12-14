@@ -1,4 +1,10 @@
-import type { CustomRecurrenceAnchor, CustomRecurrenceUnit, Frequency, Transaction } from "@/src/db/repository";
+import type {
+  CustomRecurrenceAnchor,
+  CustomRecurrenceUnit,
+  Frequency,
+  RecurringExpense,
+  Transaction
+} from "@/src/db/repository";
 import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
 import type { ActualMonth } from "./actual-spending";
 import { dateOnly, monthBounds, parseMonthKey, trailingMonths } from "./dates";
@@ -51,6 +57,7 @@ export type Commitment = {
   startDate: string;
   endDate: string | null;
   isActive: boolean;
+  isCardPayment: boolean;
   legacyBillId: number | null;
   legacyExpenseId: number | null;
   createdAt: string;
@@ -99,15 +106,28 @@ export type CommitmentMonthRow = {
   status: CommitmentRowStatus;
   // Manual obligation fields
   paidAt: string | null;
+  cardPaymentNoticeDate: string | null;
   link: CommitmentPaymentLink | null;
   linkedTransaction: Transaction | null;
   linkedDiscarded: boolean;
   detectedCandidates: DetectedCandidate[];
   // Automatic subscription & budget_only observed fields
+  isCardBilled: boolean;
   observedTransactions: Transaction[];
   observedAmountMinor: number;
   priceDeltaMinor: number | null;
   budgetUsedPercent: number | null;
+};
+
+export type BudgetedCommitment = RecurringExpense & {
+  isCardPayment?: boolean;
+};
+
+export type CardPaymentDeduction = {
+  grossMinor: number;
+  deductedMinor: number;
+  netMinor: number;
+  coveredItems: Array<{ id: number; name: string; amountMinor: number }>;
 };
 
 export type CommitmentHistoryEntry = {
@@ -382,10 +402,135 @@ export type CommitmentsForMonthInput = {
   transactions: readonly Transaction[];
   ownDestinations: ReadonlySet<string>;
   categorySpendByCurrency?: ReadonlyMap<string, number> | Readonly<Record<string, number>>;
+  cardPaidDates?: readonly string[];
 };
 
+/**
+ * Identifies active automatic commitments whose most recent matched eligible
+ * transaction was billed to a credit card (`paymentMethod === "credit"`).
+ * Used to avoid double-counting card-billed subscriptions when a credit-card
+ * payment obligation is budgeted in the same currency.
+ */
+export function detectCardBilledCommitmentIds(input: {
+  commitments: readonly Commitment[];
+  rules: readonly CommitmentRuleSet[];
+  transactions: readonly Transaction[];
+  ownDestinations: ReadonlySet<string>;
+}): Set<number> {
+  const activeRulesByCommitment = new Map<number, CommitmentRuleSet[]>();
+  for (const ruleSet of input.rules) {
+    if (!ruleSet.isActive) continue;
+    const list = activeRulesByCommitment.get(ruleSet.commitmentId) ?? [];
+    list.push(ruleSet);
+    activeRulesByCommitment.set(ruleSet.commitmentId, list);
+  }
+
+  const eligibleTransactions = input.transactions
+    .filter((txn) => isEligibleTransaction(txn, input.ownDestinations))
+    .sort((a, b) => b.txnDate.localeCompare(a.txnDate) || b.id - a.id);
+
+  const cardBilled = new Set<number>();
+  for (const commitment of input.commitments) {
+    if (!commitment.isActive || commitment.paymentMode !== "automatic" || commitment.currencyCode === null) {
+      continue;
+    }
+    const commitmentRules = activeRulesByCommitment.get(commitment.id);
+    if (!commitmentRules || commitmentRules.length === 0) continue;
+
+    const latestMatch = eligibleTransactions.find(
+      (txn) =>
+        txn.currencyCode === commitment.currencyCode &&
+        commitmentRules.some((rs) => matchesObservationalRule(rs, txn, input.ownDestinations))
+    );
+    if (latestMatch && latestMatch.kind === "purchase" && latestMatch.paymentMethod === "credit") {
+      cardBilled.add(commitment.id);
+    }
+  }
+
+  return cardBilled;
+}
+
+/**
+ * Adjusts active credit-card payment commitments for `month` by deducting the
+ * planned total of credit-card-billed automatic subscriptions in the same
+ * currency, so `card_payment + card_billed_subs = max(card_payment, card_billed_subs)`.
+ */
+export function deductCardBilledCommitments(input: {
+  month: string;
+  budgetedCommitments: readonly BudgetedCommitment[];
+  cardBilledIds: ReadonlySet<number>;
+}): { adjusted: BudgetedCommitment[]; deductions: Map<number, CardPaymentDeduction> } {
+  const deductions = new Map<number, CardPaymentDeduction>();
+  if (input.cardBilledIds.size === 0) {
+    return { adjusted: [...input.budgetedCommitments], deductions };
+  }
+
+  const coveredByCurrency = new Map<string, Array<{ id: number; name: string; amountMinor: number }>>();
+  const remainingByCurrency = new Map<string, number>();
+
+  for (const item of input.budgetedCommitments) {
+    if (item.isCardPayment || !input.cardBilledIds.has(item.id)) continue;
+    const occ = countOccurrencesInMonth({ ...item, month: input.month });
+    if (occ === 0) continue;
+    const amountMinor = occ * item.amountMinor;
+    if (amountMinor <= 0) continue;
+    remainingByCurrency.set(item.currencyCode, (remainingByCurrency.get(item.currencyCode) ?? 0) + amountMinor);
+    const list = coveredByCurrency.get(item.currencyCode) ?? [];
+    list.push({ id: item.id, name: item.description, amountMinor });
+    coveredByCurrency.set(item.currencyCode, list);
+  }
+
+  const cardItemsByIdOrder = input.budgetedCommitments
+    .filter((item) => item.isCardPayment)
+    .map((item) => item.id)
+    .sort((a, b) => a - b);
+  const netByCardId = new Map<number, number>();
+
+  for (const id of cardItemsByIdOrder) {
+    const item = input.budgetedCommitments.find((candidate) => candidate.id === id);
+    if (!item) continue;
+    const occ = countOccurrencesInMonth({ ...item, month: input.month });
+    if (occ === 0) continue;
+    const grossMinor = occ * item.amountMinor;
+    const remaining = remainingByCurrency.get(item.currencyCode) ?? 0;
+    const deductedMinor = Math.min(grossMinor, remaining);
+    const netMinor = grossMinor - deductedMinor;
+    remainingByCurrency.set(item.currencyCode, remaining - deductedMinor);
+    if (deductedMinor > 0) {
+      netByCardId.set(item.id, netMinor);
+      deductions.set(item.id, {
+        grossMinor,
+        deductedMinor,
+        netMinor,
+        coveredItems: coveredByCurrency.get(item.currencyCode) ?? []
+      });
+    }
+  }
+
+  const adjusted = input.budgetedCommitments.map((item): BudgetedCommitment => {
+    const netMinor = netByCardId.get(item.id);
+    if (netMinor === undefined) return item;
+    return {
+      ...item,
+      frequency: "monthly",
+      customInterval: null,
+      customUnit: null,
+      customAnchor: null,
+      customDayOfMonth: null,
+      customDayOfWeek: null,
+      startDate: `${input.month}-01`,
+      endDate: null,
+      amountMinor: netMinor
+    };
+  });
+
+  return { adjusted, deductions };
+}
+
 export function commitmentsForMonth(input: CommitmentsForMonthInput): CommitmentMonthRow[] {
-  const { month, today, commitments, cycles, rules, links, transactions, ownDestinations, categorySpendByCurrency } = input;
+  const { month, today, commitments, cycles, rules, links, transactions, ownDestinations, categorySpendByCurrency, cardPaidDates } = input;
+  const cardBilledIds = detectCardBilledCommitmentIds({ commitments, rules, transactions, ownDestinations });
+  const noticeDate = cardPaidDates && cardPaidDates.length > 0 ? cardPaidDates[0] : null;
   const { start, end } = monthBounds(month);
   const monthStart = dateOnly(start);
   const monthEnd = dateOnly(end);
@@ -441,7 +586,8 @@ export function commitmentsForMonth(input: CommitmentsForMonthInput): Commitment
         : null;
 
     if (commitment.paymentMode === "manual") {
-      const paidAt = cycle?.paidAt ?? null;
+      const cardPaymentNoticeDate = commitment.isCardPayment ? noticeDate : null;
+      const paidAt = cycle?.paidAt ?? cardPaymentNoticeDate;
       const link = linkByCommitment.get(commitment.id) ?? null;
       const linkedTransaction = link ? (txnById.get(link.transactionId) ?? null) : null;
       const linkedDiscarded = linkedTransaction !== null && linkedTransaction.status === "discarded";
@@ -489,10 +635,12 @@ export function commitmentsForMonth(input: CommitmentsForMonthInput): Commitment
         expectedAmountMinor,
         status,
         paidAt,
+        cardPaymentNoticeDate,
         link,
         linkedTransaction,
         linkedDiscarded,
         detectedCandidates,
+        isCardBilled: false,
         observedTransactions: [],
         observedAmountMinor: linkedTransaction && !linkedDiscarded ? linkedTransaction.amountMinor : 0,
         priceDeltaMinor:
@@ -535,10 +683,12 @@ export function commitmentsForMonth(input: CommitmentsForMonthInput): Commitment
         expectedAmountMinor,
         status,
         paidAt: null,
+        cardPaymentNoticeDate: null,
         link: null,
         linkedTransaction: null,
         linkedDiscarded: false,
         detectedCandidates: [],
+        isCardBilled: cardBilledIds.has(commitment.id),
         observedTransactions,
         observedAmountMinor,
         priceDeltaMinor,
@@ -563,10 +713,12 @@ export function commitmentsForMonth(input: CommitmentsForMonthInput): Commitment
       expectedAmountMinor,
       status,
       paidAt: null,
+      cardPaymentNoticeDate: null,
       link: null,
       linkedTransaction: null,
       linkedDiscarded: false,
       detectedCandidates: [],
+      isCardBilled: false,
       observedTransactions: [],
       observedAmountMinor,
       priceDeltaMinor: expectedAmountMinor !== null ? observedAmountMinor - expectedAmountMinor : null,
@@ -589,6 +741,7 @@ export type CommitmentHistoryInput = {
   transactions: readonly Transaction[];
   ownDestinations: ReadonlySet<string>;
   categorySpendByMonth?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  cardPaidMonths?: ReadonlySet<string>;
 };
 
 export function commitmentHistory(
@@ -612,7 +765,7 @@ export function commitmentHistory(
     const expected = commitment.amountMinor !== null && occ > 0 ? commitment.amountMinor * occ : commitment.amountMinor;
 
     if (commitment.paymentMode === "manual") {
-      const paid = cycleSet.has(m);
+      const paid = cycleSet.has(m) || (commitment.isCardPayment && Boolean(input.cardPaidMonths?.has(m)));
       const link = linkByMonth.get(m);
       const linkedTxn = link ? txnById.get(link.transactionId) : undefined;
       const validLinked = linkedTxn && linkedTxn.status !== "discarded" ? linkedTxn : undefined;

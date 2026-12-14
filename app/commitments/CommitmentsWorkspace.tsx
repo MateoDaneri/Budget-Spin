@@ -22,6 +22,7 @@ import type { Currency, CustomRecurrenceAnchor, CustomRecurrenceUnit, Frequency 
 import {
   isStrictSettlementRule,
   type BudgetRole,
+  type CardPaymentDeduction,
   type CommitmentHistoryEntry,
   type CommitmentMonthRow,
   type CommitmentRule,
@@ -45,6 +46,7 @@ export type CommitmentWorkspaceItem = {
   row: CommitmentMonthRow;
   rules: CommitmentRuleSet[];
   history: CommitmentHistoryEntry[];
+  cardDeduction: CardPaymentDeduction | null;
 };
 
 type Props = {
@@ -211,6 +213,7 @@ export function CommitmentsWorkspace(props: Props) {
           <div className="list-row-title">{c.name}</div>
           <div className="list-row-meta">
             <span>{c.categoryName}</span>
+            {c.isCardPayment ? <span className="badge badge-neutral">Card payment</span> : null}
             {c.dueDay ? <span>· Due {c.dueDay}</span> : null}
             {c.paymentMode === "manual" && !row.link && row.detectedCandidates.length > 0 ? (
               <span className="badge badge-accent">
@@ -619,6 +622,8 @@ function CommitmentDetailInspector({
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <span className="badge badge-neutral">{modeLabel(c.paymentMode)}</span>
               <span className={`badge ${badge.cls}`}>{badge.label}</span>
+              {c.isCardPayment ? <span className="badge badge-accent">Card payment</span> : null}
+              {row.isCardBilled ? <span className="badge badge-neutral">Credit card</span> : null}
             </div>
             <h2 style={{ margin: "6px 0 2px", fontSize: 17 }}>{c.name}</h2>
             <div className="subtle">
@@ -633,6 +638,34 @@ function CommitmentDetailInspector({
         <div className="kpi-value" style={{ marginTop: 4 }}>
           {fmtAmount(row.expectedAmountMinor, c.currencyCode, currencies)}
         </div>
+        {item.cardDeduction ? (
+          <div className="evidence-box" style={{ marginTop: 8 }}>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Planned estimate</span>
+              <span className="insp-kv-val mono">
+                {fmtAmount(item.cardDeduction.grossMinor, c.currencyCode, currencies)}
+              </span>
+            </div>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Credit-card auto subs covered</span>
+              <span className="insp-kv-val mono">
+                -{fmtAmount(item.cardDeduction.deductedMinor, c.currencyCode, currencies)}
+              </span>
+            </div>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Net added to plan</span>
+              <span className="insp-kv-val mono">
+                {fmtAmount(item.cardDeduction.netMinor, c.currencyCode, currencies)}
+              </span>
+            </div>
+            <div className="subtle">
+              Includes:{" "}
+              {item.cardDeduction.coveredItems
+                .map((sub) => `${sub.name} (${fmtAmount(sub.amountMinor, c.currencyCode, currencies)})`)
+                .join(", ")}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* Month Evidence */}
@@ -712,7 +745,11 @@ function CommitmentDetailInspector({
                     ))
                   ) : (
                     <div className="subtle">
-                      {row.paidAt ? `Paid on ${row.paidAt.slice(0, 10)}` : "No matching payment detected yet."}
+                      {row.cardPaymentNoticeDate
+                        ? `Card payment notice received on ${row.cardPaymentNoticeDate.slice(0, 10)}`
+                        : row.paidAt
+                          ? `Paid on ${row.paidAt.slice(0, 10)}`
+                          : "No matching payment detected yet."}
                     </div>
                   )}
                   <button
@@ -1004,6 +1041,7 @@ function CommitmentEditorForm({
       : "1"
   );
   const [dueDay, setDueDay] = useState<string>(existing?.dueDay ? String(existing.dueDay) : "");
+  const [isCardPayment, setIsCardPayment] = useState<boolean>(existing?.isCardPayment ?? false);
   const [startDate, setStartDate] = useState<string>(existing?.startDate ?? new Date().toISOString().slice(0, 10));
   const [endDate, setEndDate] = useState<string>(existing?.endDate ?? "");
   const [formError, setFormError] = useState<string | null>(null);
@@ -1040,6 +1078,7 @@ function CommitmentEditorForm({
             ? Number(customDayOfWeek)
             : null,
         dueDay: paymentMode === "manual" ? dueParsed : null,
+        isCardPayment: paymentMode === "manual" ? isCardPayment : false,
         startDate,
         endDate: endDate.trim() || null
       });
@@ -1104,6 +1143,23 @@ function CommitmentEditorForm({
           </select>
         </div>
       </div>
+
+      {paymentMode === "manual" ? (
+        <label className="check-row" style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={isCardPayment}
+            onChange={(e) => setIsCardPayment(e.target.checked)}
+            style={{ marginTop: 3 }}
+          />
+          <span>
+            <strong>Credit card statement payment</strong>
+            <span className="subtle" style={{ display: "block" }}>
+              Auto-marks paid from Itaú card notices and avoids double-counting credit-card auto subscriptions in Planned.
+            </span>
+          </span>
+        </label>
+      ) : null}
 
       <div className="form-row">
         <div className="field">
