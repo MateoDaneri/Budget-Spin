@@ -19,6 +19,9 @@ type Props = {
   todayMonth: string;
   initialCurrency: string;
   initialBucketId: string | null;
+  initialCategoryKey: string | null;
+  initialDay: string | null;
+  initialMethod: "all" | "credit" | "debit" | "splitwise";
   currencies: Currency[];
   categories: CategoryOption[];
   breakdowns: PlanVsActualCurrencyBreakdown[];
@@ -74,7 +77,9 @@ function methodLabel(method: "credit" | "debit" | "splitwise" | null): string | 
 export function PlanVsActualWorkspace(props: Props) {
   const [selectedCurrency, setSelectedCurrency] = useState(props.initialCurrency);
   const [selectedBucketId, setSelectedBucketId] = useState<string | null>(props.initialBucketId);
-  const [methodFilter, setMethodFilter] = useState<MethodFilter>("all");
+  const [selectedCategoryKey, setSelectedCategoryKey] = useState<string | null>(props.initialCategoryKey);
+  const [selectedDay, setSelectedDay] = useState<string | null>(props.initialDay);
+  const [methodFilter, setMethodFilter] = useState<MethodFilter>(props.initialMethod);
   const [sortMode, setSortMode] = useState<SortMode>("largest");
   const [query, setQuery] = useState("");
 
@@ -91,11 +96,26 @@ export function PlanVsActualWorkspace(props: Props) {
     [active, selectedBucketId]
   );
 
+  const selectedCategoryLabel = useMemo(() => {
+    if (!selectedCategoryKey) return null;
+    if (selectedCategoryKey === "uncat") return "Other / Uncategorized";
+    const id = Number(selectedCategoryKey);
+    return props.categories.find((c) => c.id === id)?.name ?? `Category #${id}`;
+  }, [selectedCategoryKey, props.categories]);
+
   const filteredMovements = useMemo(() => {
     if (!active) return [];
     const normalizedQuery = query.trim().toLowerCase();
     const list = active.movements.filter((m) => {
       if (selectedBucket && m.bucketId !== selectedBucket.id) return false;
+      if (selectedCategoryKey) {
+        if (selectedCategoryKey === "uncat") {
+          if (m.categoryId !== null && m.categoryName.trim().toLowerCase() !== "other") return false;
+        } else if (String(m.categoryId ?? "") !== selectedCategoryKey) {
+          return false;
+        }
+      }
+      if (selectedDay && m.date !== selectedDay) return false;
       if (methodFilter !== "all" && m.paymentMethod !== methodFilter) return false;
       if (normalizedQuery) {
         const hay = `${m.description} ${m.categoryName} ${m.bucketLabel}`.toLowerCase();
@@ -110,7 +130,7 @@ export function PlanVsActualWorkspace(props: Props) {
       );
     }
     return list;
-  }, [active, selectedBucket, methodFilter, sortMode, query]);
+  }, [active, selectedBucket, selectedCategoryKey, selectedDay, methodFilter, sortMode, query]);
 
   const filteredSumMinor = useMemo(
     () => filteredMovements.reduce((sum, m) => sum + m.amountMinor, 0),
@@ -125,6 +145,8 @@ export function PlanVsActualWorkspace(props: Props) {
   const switchCurrency = (code: string) => {
     setSelectedCurrency(code);
     setSelectedBucketId(null);
+    setSelectedCategoryKey(null);
+    setSelectedDay(null);
     setMethodFilter("all");
     setQuery("");
   };
@@ -279,7 +301,7 @@ export function PlanVsActualWorkspace(props: Props) {
               </div>
             </div>
 
-            <div className="kpi-card">
+            <Link href={`/commitments?tab=due&month=${props.month}`} className="kpi-card kpi-card-link">
               <div className="kpi-label">
                 <span>Still pending in plan</span>
                 {active.pendingCount > 0 ? (
@@ -293,10 +315,10 @@ export function PlanVsActualWorkspace(props: Props) {
               </div>
               <div className="subtle">
                 {active.pendingCount > 0
-                  ? "Unpaid obligations / auto subs not yet observed"
+                  ? "Open unpaid obligations / auto subs →"
                   : "No unpaid non-card commitments remaining"}
               </div>
-            </div>
+            </Link>
           </div>
 
           {/* Variance Bridge Table */}
@@ -459,12 +481,14 @@ export function PlanVsActualWorkspace(props: Props) {
                 <h2 className="card-title">
                   {selectedBucket
                     ? `Movements in ${selectedBucket.name} (${filteredMovements.length})`
-                    : `All observed movements in ${active.currency} (${filteredMovements.length})`}
+                    : `Observed movements in ${active.currency} (${filteredMovements.length})`}
                 </h2>
                 <span className="subtle">
                   Showing{" "}
                   <span className="mono">{fmt(filteredSumMinor, active.currency, props.currencies)}</span>
-                  {selectedBucket ? ` · filtered to ${selectedBucket.name}` : ""}
+                  {selectedBucket ? ` · ${selectedBucket.name}` : ""}
+                  {selectedCategoryLabel ? ` · ${selectedCategoryLabel}` : ""}
+                  {selectedDay ? ` · ${selectedDay}` : ""}
                 </span>
               </div>
 
@@ -516,6 +540,53 @@ export function PlanVsActualWorkspace(props: Props) {
               </div>
             </div>
 
+            {selectedBucket || selectedCategoryLabel || selectedDay || methodFilter !== "all" || query.trim() ? (
+              <div className="toolbar" style={{ marginBottom: 10 }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {selectedBucket ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setSelectedBucketId(null)}
+                    >
+                      Bucket: {selectedBucket.name} ✕
+                    </button>
+                  ) : null}
+                  {selectedCategoryLabel ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setSelectedCategoryKey(null)}
+                    >
+                      Category: {selectedCategoryLabel} ✕
+                    </button>
+                  ) : null}
+                  {selectedDay ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setSelectedDay(null)}
+                    >
+                      Day: {selectedDay} ✕
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setSelectedBucketId(null);
+                    setSelectedCategoryKey(null);
+                    setSelectedDay(null);
+                    setMethodFilter("all");
+                    setQuery("");
+                  }}
+                >
+                  Clear all filters
+                </button>
+              </div>
+            ) : null}
+
             {filteredMovements.length === 0 ? (
               <p className="muted" style={{ margin: 0 }}>
                 No observed movements match the current filter.
@@ -527,7 +598,16 @@ export function PlanVsActualWorkspace(props: Props) {
                   return (
                     <div key={m.key} className="list-row" style={{ cursor: "default" }}>
                       <div className="list-row-main">
-                        <div className="list-row-title">{m.description}</div>
+                        <Link
+                          href={
+                            m.source === "splitwise"
+                              ? `/transactions?tab=splitwise&month=${props.month}`
+                              : `/transactions?q=${encodeURIComponent(m.description)}`
+                          }
+                          className="list-row-title"
+                        >
+                          {m.description}
+                        </Link>
                         <div className="list-row-meta">
                           <span className="mono">{m.date}</span>
                           {badge ? <span className="badge badge-neutral">{badge}</span> : null}
@@ -551,7 +631,6 @@ export function PlanVsActualWorkspace(props: Props) {
                           source={m.source}
                           id={m.refId}
                           categoryId={m.categoryId}
-                          categoryName={m.categoryName}
                           categories={props.categories}
                         />
                         <span

@@ -28,8 +28,8 @@ export const dynamic = "force-dynamic";
 
 type Props = {
   searchParams?:
-    | { month?: string; currency?: string; bucket?: string }
-    | Promise<{ month?: string; currency?: string; bucket?: string }>;
+    | { month?: string; currency?: string; bucket?: string; category?: string; day?: string; method?: string }
+    | Promise<{ month?: string; currency?: string; bucket?: string; category?: string; day?: string; method?: string }>;
 };
 
 export default async function PlanVsActualPage({ searchParams }: Props) {
@@ -100,6 +100,19 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
 
   const initialBucketId =
     typeof params.bucket === "string" && params.bucket.length <= 64 ? params.bucket : null;
+  const initialCategoryKey =
+    typeof params.category === "string" && (params.category === "uncat" || /^\d+$/.test(params.category))
+      ? params.category
+      : null;
+  const initialDay =
+    typeof params.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.day) && params.day.startsWith(month)
+      ? params.day
+      : null;
+  const validMethods = new Set(["credit", "debit", "splitwise"]);
+  const initialMethod =
+    typeof params.method === "string" && validMethods.has(params.method)
+      ? (params.method as "credit" | "debit" | "splitwise")
+      : "all";
 
   return (
     <PlanVsActualWorkspace
@@ -110,6 +123,9 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
       todayMonth={currentMonthKey()}
       initialCurrency={initialCurrency}
       initialBucketId={initialBucketId}
+      initialCategoryKey={initialCategoryKey}
+      initialDay={initialDay}
+      initialMethod={initialMethod}
       currencies={currencies}
       categories={expenseCategories}
       breakdowns={breakdowns}

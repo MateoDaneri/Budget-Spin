@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { MoneyStack } from "@/app/components/MoneyStack";
 import { SpendingAnalyticsSection } from "@/app/components/SpendingAnalyticsSection";
@@ -92,6 +93,7 @@ type Props = {
 };
 
 export function OverviewWorkspace(props: Props) {
+  const router = useRouter();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [expandSignal, setExpandSignal] = useState(0);
   const [selectedSpendingCurrency, setSelectedSpendingCurrency] = useState<string>(props.initialSpendingCurrency);
@@ -153,7 +155,19 @@ export function OverviewWorkspace(props: Props) {
         ) : (
           <div className="kpi-grid">
             {props.currencyCards.map((card) => (
-              <div className="kpi-card" key={card.currency}>
+              <div
+                className="kpi-card kpi-card-link"
+                key={card.currency}
+                role="link"
+                tabIndex={0}
+                onClick={() => router.push(`/plan-vs-actual?month=${props.month}&currency=${card.currency}`)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    router.push(`/plan-vs-actual?month=${props.month}&currency=${card.currency}`);
+                  }
+                }}
+              >
                 <div className="kpi-label">
                   <span>{card.currency} · Real net</span>
                   {card.provisional ? <span className="badge badge-warn">Provisional</span> : null}
@@ -164,20 +178,32 @@ export function OverviewWorkspace(props: Props) {
                 >
                   {card.netFormatted}
                 </div>
-                <div className="subtle">
-                  {card.balanceFormatted ? (
-                    <>
-                      Balance{" "}
-                      <Link href="/settings?tab=balance" className="mono" style={{ color: "inherit" }}>
-                        {card.balanceFormatted}
+                <div className="subtle" style={{ display: "flex", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                  <span>
+                    {card.balanceFormatted ? (
+                      <>
+                        Balance{" "}
+                        <Link
+                          href="/settings?tab=balance"
+                          className="mono"
+                          style={{ color: "inherit" }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {card.balanceFormatted}
+                        </Link>
+                        {card.balanceAsOf ? ` · since ${card.balanceAsOf}` : ""}
+                      </>
+                    ) : (
+                      <Link
+                        href="/settings?tab=balance"
+                        style={{ color: "var(--accent)" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Add opening balance
                       </Link>
-                      {card.balanceAsOf ? ` · since ${card.balanceAsOf}` : ""}
-                    </>
-                  ) : (
-                    <Link href="/settings?tab=balance" style={{ color: "var(--accent)" }}>
-                      Add opening balance
-                    </Link>
-                  )}
+                    )}
+                  </span>
+                  <span>Breakdown →</span>
                 </div>
               </div>
             ))}
@@ -324,6 +350,7 @@ export function OverviewWorkspace(props: Props) {
       <SpendingAnalyticsSection
         report={props.spendingReport}
         monthLabel={props.monthLabel}
+        prevMonth={props.prevMonth}
         currencies={props.currencies}
         categories={props.expenseCategories}
         selectedCurrency={selectedSpendingCurrency}
@@ -338,11 +365,16 @@ export function OverviewWorkspace(props: Props) {
         <section className="card" aria-label="Six month trend">
           <div className="card-header">
             <h2 className="card-title">6-month planned trend</h2>
-            <span className="subtle">Income vs expenses</span>
+            <span className="subtle">Click a month to open its breakdown</span>
           </div>
           <div className="sparkbars" style={{ height: 110 }}>
             {props.trend.map((pt) => (
-              <Link className="sparkbar-col" key={pt.month} href={`/?month=${pt.month}`} title={`Open ${pt.label}`}>
+              <Link
+                className="sparkbar-col"
+                key={pt.month}
+                href={`/plan-vs-actual?month=${pt.month}`}
+                title={`Open ${pt.label} Plan vs Observed breakdown`}
+              >
                 <div style={{ display: "flex", alignItems: "flex-end", gap: 3, width: "100%", height: "100%" }}>
                   <div
                     className="sparkbar-fill ok-bar"
@@ -372,7 +404,11 @@ export function OverviewWorkspace(props: Props) {
             </p>
           ) : (
             props.categoryMix.slice(0, 6).map((item) => (
-              <Link href={`/commitments?month=${props.month}`} className="bar-row" key={item.name} style={{ display: "flex" }}>
+              <Link
+                href={`/commitments?month=${props.month}&q=${encodeURIComponent(item.name)}`}
+                className="bar-row bar-row-btn"
+                key={item.name}
+              >
                 <div className="bar-row-top">
                   <span>{item.name}</span>
                   <MoneyStack values={item.values} />

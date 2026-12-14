@@ -57,6 +57,7 @@ type Props = {
   todayMonth: string;
   initialTab: CommitmentsTab;
   initialSelectedId: number | null;
+  initialQuery?: string;
   items: CommitmentWorkspaceItem[];
   currencies: Currency[];
   baseCurrencyCode: string;
@@ -109,7 +110,7 @@ export function CommitmentsWorkspace(props: Props) {
   const [isPending, startTransition] = useTransition();
 
   const [tab, setTab] = useState<CommitmentsTab>(props.initialTab);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(props.initialQuery ?? "");
   const [selectedId, setSelectedId] = useState<number | null>(
     props.initialSelectedId ?? props.items[0]?.row.commitment.id ?? null
   );
@@ -822,7 +823,10 @@ function CommitmentDetailInspector({
 
       {/* 6-Month History */}
       <div className="insp-section">
-        <div className="section-label">6-Month History</div>
+        <div className="section-label">
+          <span>6-Month History</span>
+          <span className="subtle">Click a month</span>
+        </div>
         <div className="sparkbars">
           {history.map((h) => {
             const pct = h.amountMinor ? Math.max(12, Math.round((h.amountMinor / maxHist) * 100)) : 8;
@@ -834,15 +838,20 @@ function CommitmentDetailInspector({
                   : h.paid
                     ? "ok-bar"
                     : "";
+            const bucketParam = c.isCardPayment || row.isCardBilled ? "card" : `commitment-${c.id}`;
+            const historyHref = c.currencyCode
+              ? `/plan-vs-actual?month=${h.month}&currency=${c.currencyCode}&bucket=${bucketParam}`
+              : `/plan-vs-actual?month=${h.month}`;
             return (
-              <div
+              <Link
+                href={historyHref}
                 className="sparkbar-col"
                 key={h.month}
-                title={`${h.month}: ${fmtAmount(h.amountMinor, c.currencyCode, currencies)}`}
+                title={`${h.month}: ${fmtAmount(h.amountMinor, c.currencyCode, currencies)} (open breakdown)`}
               >
                 <div className={`sparkbar-fill ${barCls}`} style={{ height: `${pct}%` }} />
                 <span className="sparkbar-lbl">{h.month.slice(5)}</span>
-              </div>
+              </Link>
             );
           })}
         </div>

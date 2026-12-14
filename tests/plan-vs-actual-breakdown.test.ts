@@ -131,7 +131,6 @@ describe("buildPlanVsActualBreakdowns", () => {
     const rules: CommitmentRuleSet[] = [
       {
         id: 10,
-        userId: "user-1",
         commitmentId: 3,
         name: "Crunchyroll rule",
         status: "confirmed",
