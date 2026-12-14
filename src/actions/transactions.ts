@@ -2,8 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import type { ActionResult } from "@/src/actions/error-codes";
 import { getCurrentSession } from "@/src/auth/session";
 import { createRecurringExpenseFromTransaction, deleteContact, reviewImportedTransaction, saveContactForTransaction } from "@/src/db/repository";
+
+function revalidateWorkspace() {
+  revalidatePath("/");
+  revalidatePath("/commitments");
+  revalidatePath("/transactions");
+  revalidatePath("/plans");
+  revalidatePath("/settings");
+}
 
 export async function reviewTransactionAction(formData: FormData) {
   if (!await getCurrentSession()) redirect("/login");
@@ -77,4 +86,58 @@ export async function deleteContactAction(formData: FormData) {
   deleteContact(id);
   revalidatePath("/transactions");
   redirect("/transactions");
+}
+
+export async function reviewTransactionInlineAction(input: {
+  id: number;
+  decision: "confirmed" | "discarded";
+}): Promise<ActionResult> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (
+    !Number.isSafeInteger(input.id) ||
+    input.id <= 0 ||
+    (input.decision !== "confirmed" && input.decision !== "discarded")
+  ) {
+    return { ok: false, errorCode: "invalid-review" };
+  }
+  try {
+    reviewImportedTransaction(input.id, input.decision);
+    revalidateWorkspace();
+    return { ok: true };
+  } catch {
+    return { ok: false, errorCode: "unexpected" };
+  }
+}
+
+export async function saveContactInlineAction(input: {
+  transactionId: number;
+  name: string;
+  isOwn: boolean;
+}): Promise<ActionResult> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!Number.isSafeInteger(input.transactionId) || input.transactionId <= 0 || name === "" || name.length > 80) {
+    return { ok: false, errorCode: "invalid-contact" };
+  }
+  try {
+    saveContactForTransaction(input.transactionId, name, Boolean(input.isOwn));
+    revalidateWorkspace();
+    return { ok: true };
+  } catch {
+    return { ok: false, errorCode: "invalid-contact" };
+  }
+}
+
+export async function deleteContactInlineAction(input: { contactId: number }): Promise<ActionResult> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!Number.isSafeInteger(input.contactId) || input.contactId <= 0) {
+    return { ok: false, errorCode: "invalid-number" };
+  }
+  try {
+    deleteContact(input.contactId);
+    revalidateWorkspace();
+    return { ok: true };
+  } catch {
+    return { ok: false, errorCode: "unexpected" };
+  }
 }

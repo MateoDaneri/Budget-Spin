@@ -182,6 +182,8 @@ Because migrations run in a separate one-shot step while the old container still
 
 If a release already applied an incompatible schema change, restore the matching pre-deploy backup from `/app/data/backups/` (see [Production backup / restore](#production-backup--restore)) before starting the older tag.
 
+> **Migration `0007_commitments_model.ts` rollback note:** Legacy tables (`bills`, `bill_payments`, `payment_profiles`, `bill_payment_links`, `bill_receipt_links`, `recurring_expenses`) remain intact after `0007`, so rolling back to a pre-0007 image (`sha-(N-1)`) boots cleanly against the upgraded database. However, runtime writes under `0007` go exclusively to `commitments*` (there is no dual-write back to legacy tables), so rolling back after new writes will display the pre-v7 bills/expenses state unless you restore from the pre-deploy backup. Note also that `scripts/import-payment-profiles.ts` targets the legacy `payment_profiles` table.
+
 > **Live rehearsal (pending):** timed rollback drill (`sha-N` → `sha-N-1` via `workflow_dispatch` and `--no-pull` break-glass) has not yet been executed on the live server. Record observed MTTR here once rehearsed.
 
 ## Promote dev data to production

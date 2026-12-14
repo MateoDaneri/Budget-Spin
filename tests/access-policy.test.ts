@@ -47,6 +47,8 @@ describe("decideAccess", () => {
 
   it("redirects page requests without a session to login", () => {
     expect(decideAccess("/", false)).toBe("redirect-login");
+    expect(decideAccess("/commitments", false)).toBe("redirect-login");
+    expect(decideAccess("/settings", false)).toBe("redirect-login");
     expect(decideAccess("/expenses", false)).toBe("redirect-login");
   });
 
@@ -56,6 +58,8 @@ describe("decideAccess", () => {
   });
 
   it("allows pages and API routes with a session", () => {
+    expect(decideAccess("/commitments", true)).toBe("allow");
+    expect(decideAccess("/settings", true)).toBe("allow");
     expect(decideAccess("/expenses", true)).toBe("allow");
     expect(decideAccess("/api/fx-rate", true)).toBe("allow");
   });

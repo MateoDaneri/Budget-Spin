@@ -5,22 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as receiptRoute from "@/app/api/ingest/receipts/route";
 import { closeDb, getDb } from "@/src/db/client";
 import {
-  linkBillPayment,
-  listBillPaymentLinks,
-  listBillReceiptLinks,
-  savePaymentProfile,
-  unlinkBillPayment
-} from "@/src/db/payment-profiles";
+  archiveCommitment,
+  linkCommitmentPayment,
+  listCommitmentCycles,
+  listCommitmentPaymentLinks,
+  saveCommitment,
+  saveCommitmentRuleSet,
+  setCommitmentPaid,
+  unlinkCommitmentPayment
+} from "@/src/db/commitments";
+import { MIGRATIONS } from "@/src/db/migrations";
+import { runMigrations } from "@/src/db/migrator";
 import {
-  archiveBill,
+  LOCAL_USER_ID,
   insertImportedTransaction,
   latestReceiptIngestRun,
-  listBillPayments,
+  listCategories,
   listTransactions,
   migrate,
-  reviewImportedTransaction,
-  setBillPaid,
-  upsertBill
+  reviewImportedTransaction
 } from "@/src/db/repository";
 import {
   ingestReceipts,
@@ -61,6 +64,26 @@ function makeRequest(body: string | null, headers: Record<string, string> = {}) 
       ...headers
     },
     body
+  });
+}
+
+function createManualCommitment(input: {
+  name: string;
+  amountMinor: number | null;
+  currencyCode: string | null;
+  dueDay: number | null;
+}): number {
+  const expenseCat = listCategories("expense", true)[0];
+  return saveCommitment({
+    name: input.name,
+    paymentMode: "manual",
+    budgetRole: "not_budgeted",
+    categoryId: expenseCat.id,
+    amountMinor: input.amountMinor,
+    currencyCode: input.currencyCode,
+    fxRateToBase: null,
+    dueDay: input.dueDay,
+    startDate: "2026-01-01"
   });
 }
 
@@ -198,9 +221,14 @@ describe("POST /api/ingest/receipts route security", () => {
   });
 });
 
-describe("ingestReceipts atomicity, deduplication, and bill links", () => {
-  it("inserts receipts, links active bills by name/id, and is idempotent without re-checking or restoring", () => {
-    const billId = upsertBill({ name: "Example Utility", amountMinor: 323390, currencyCode: "UYU", dueDay: 15 });
+describe("ingestReceipts atomicity, deduplication, and commitment links", () => {
+  it("inserts receipts, links active manual commitments by name/id, and is idempotent without re-checking or restoring", () => {
+    const commitmentId = createManualCommitment({
+      name: "Example Utility",
+      amountMinor: 323390,
+      currencyCode: "UYU",
+      dueDay: 15
+    });
     const receipt = makeReceipt({ billName: "  example   utility ", billMonth: "2026-11" });
 
     const first = ingestReceipts({ receipts: [receipt] }, FIXED_NOW);
@@ -222,13 +250,21 @@ describe("ingestReceipts atomicity, deduplication, and bill links", () => {
     expect(txns[0].txnDate).toBe("2026-11-15T12:00:00.000Z");
     expect(txns[0].amountMinor).toBe(323390);
     expect(txns[0].messageId).toBe(`receipt:${receipt.receiptKey}`);
-    expect(listBillPayments("2026-11")).toHaveLength(1);
-    expect(listBillReceiptLinks()).toHaveLength(1);
+    expect(listCommitmentCycles("2026-11")).toHaveLength(1);
+    expect(listCommitmentPaymentLinks()).toEqual([
+      expect.objectContaining({
+        commitmentId,
+        month: "2026-11",
+        transactionId: txns[0].id,
+        linkSource: "receipt",
+        ruleId: null
+      })
+    ]);
     expect(latestReceiptIngestRun()).toEqual({ status: "ok", error: null });
 
-    // Owner unchecks bill and discards transaction: re-sending must be a pure skip.
-    setBillPaid(billId, "2026-11", false);
-    expect(listBillReceiptLinks()).toEqual([]); // ON DELETE CASCADE
+    // Owner unchecks commitment and discards transaction: re-sending must be a pure skip.
+    setCommitmentPaid(commitmentId, "2026-11", false);
+    expect(listCommitmentPaymentLinks()).toEqual([]); // ON DELETE CASCADE
     reviewImportedTransaction(txns[0].id, "discarded");
 
     const second = ingestReceipts({ receipts: [receipt] }, FIXED_NOW);
@@ -241,8 +277,8 @@ describe("ingestReceipts atomicity, deduplication, and bill links", () => {
       linkWarnings: 0,
       parseFailures: 0
     });
-    expect(listBillPayments("2026-11")).toEqual([]);
-    expect(listBillReceiptLinks()).toEqual([]);
+    expect(listCommitmentCycles("2026-11")).toEqual([]);
+    expect(listCommitmentPaymentLinks()).toEqual([]);
     expect(listTransactions()[0].status).toBe("discarded");
   });
 
@@ -263,17 +299,22 @@ describe("ingestReceipts atomicity, deduplication, and bill links", () => {
     expect(latestReceiptIngestRun()).toEqual({ status: "error", error: RECEIPT_RUN_ERROR_CONFLICTS });
   });
 
-  it("enforces mutual exclusion between bill_payment_links and bill_receipt_links in both directions", () => {
-    const billId = upsertBill({ name: "Health Plan", amountMinor: 50000, currencyCode: "UYU", dueDay: 10 });
-    const profileId = savePaymentProfile({
-      billId,
-      name: "Health Plan Profile",
+  it("enforces mutual exclusion between profile and receipt links in both directions", () => {
+    const commitmentId = createManualCommitment({
+      name: "Health Plan",
+      amountMinor: 50000,
+      currencyCode: "UYU",
+      dueDay: 10
+    });
+    const ruleId = saveCommitmentRuleSet({
+      commitmentId,
+      name: "Health Plan Rule",
       status: "confirmed",
       rules: [{ kind: "merchant", value: "HEALTH PLAN", bank: "", currencyCode: "UYU" }]
     });
 
-    // Direction 1: receipt links bill+month first -> linkBillPayment must refuse both same bill+month and same txn.
-    const r1 = makeReceipt({ receiptKey: makeKey("c"), service: "HEALTH PLAN", billId, billMonth: "2026-11" });
+    // Direction 1: receipt links commitment+month first -> linkCommitmentPayment must refuse both same cycle and same txn.
+    const r1 = makeReceipt({ receiptKey: makeKey("c"), service: "HEALTH PLAN", billId: commitmentId, billMonth: "2026-11" });
     expect(ingestReceipts({ receipts: [r1] }, FIXED_NOW).linked).toBe(1);
     const receiptTxn = listTransactions()[0];
 
@@ -287,32 +328,41 @@ describe("ingestReceipts atomicity, deduplication, and bill links", () => {
     });
     const emailTxn = listTransactions().find((t) => t.messageId === "mail-1")!;
 
-    expect(() => linkBillPayment({ profileId, transactionId: emailTxn.id, month: "2026-11" })).toThrow();
-    expect(() => linkBillPayment({ profileId, transactionId: receiptTxn.id, month: "2026-12" })).toThrow();
+    expect(() =>
+      linkCommitmentPayment({ commitmentId, ruleId, transactionId: emailTxn.id, month: "2026-11" })
+    ).toThrow();
+    expect(() =>
+      linkCommitmentPayment({ commitmentId, ruleId, transactionId: receiptTxn.id, month: "2026-12" })
+    ).toThrow();
 
-    // Unlinking removes bill_receipt_links while preserving bill_payments.
-    unlinkBillPayment(billId, "2026-11");
-    expect(listBillReceiptLinks()).toEqual([]);
-    expect(listBillPayments("2026-11")).toHaveLength(1);
+    // Unlinking removes link while preserving paid cycle.
+    unlinkCommitmentPayment(commitmentId, "2026-11");
+    expect(listCommitmentPaymentLinks()).toEqual([]);
+    expect(listCommitmentCycles("2026-11")).toHaveLength(1);
 
-    // Direction 2: bill_payment_links exists first -> receipt inserts txn but warns instead of creating duplicate link.
-    linkBillPayment({ profileId, transactionId: emailTxn.id, month: "2026-12" });
-    expect(listBillPaymentLinks()).toHaveLength(1);
+    // Direction 2: profile link exists first -> receipt inserts txn but warns instead of creating duplicate link.
+    linkCommitmentPayment({ commitmentId, ruleId, transactionId: emailTxn.id, month: "2026-12" });
+    expect(listCommitmentPaymentLinks()).toHaveLength(1);
 
-    const r2 = makeReceipt({ receiptKey: makeKey("d"), service: "HEALTH PLAN", billId, billMonth: "2026-12" });
+    const r2 = makeReceipt({ receiptKey: makeKey("d"), service: "HEALTH PLAN", billId: commitmentId, billMonth: "2026-12" });
     const res2 = ingestReceipts({ receipts: [r2] }, FIXED_NOW);
     expect(res2.inserted).toBe(1);
     expect(res2.linked).toBe(0);
     expect(res2.linkWarnings).toBe(1);
-    expect(listBillReceiptLinks()).toEqual([]);
+    expect(listCommitmentPaymentLinks().filter((l) => l.linkSource === "receipt")).toEqual([]);
     expect(latestReceiptIngestRun()).toEqual({ status: "error", error: RECEIPT_RUN_ERROR_LINKS });
   });
 
   it("keeps transaction and emits linkWarning for nonexistent, archived, or ambiguous billName", () => {
-    const archivedId = upsertBill({ name: "Old Utility", amountMinor: 10000, currencyCode: "UYU", dueDay: 5 });
-    archiveBill(archivedId);
-    upsertBill({ name: "Shared Name", amountMinor: 10000, currencyCode: "UYU", dueDay: 5 });
-    upsertBill({ name: "SHARED  NAME", amountMinor: 20000, currencyCode: "UYU", dueDay: 10 });
+    const archivedId = createManualCommitment({
+      name: "Old Utility",
+      amountMinor: 10000,
+      currencyCode: "UYU",
+      dueDay: 5
+    });
+    archiveCommitment(archivedId);
+    createManualCommitment({ name: "Shared Name", amountMinor: 10000, currencyCode: "UYU", dueDay: 5 });
+    createManualCommitment({ name: "SHARED  NAME", amountMinor: 20000, currencyCode: "UYU", dueDay: 10 });
 
     const res = ingestReceipts(
       {
@@ -339,5 +389,54 @@ describe("ingestReceipts atomicity, deduplication, and bill links", () => {
     expect(clean.parseFailures).toBe(0);
     expect(latestReceiptIngestRun()).toEqual({ status: "ok", error: null });
     expect(getDb().prepare("SELECT COUNT(*) AS c FROM ingest_runs WHERE source='itau_receipt'").get()).toEqual({ c: 2 });
+  });
+
+  it("preserves billId and billName compatibility for legacy bills upgraded from v6 to v7", () => {
+    closeDb();
+    const v6Path = path.join(os.tmpdir(), `receipt-v6-upgrade-${crypto.randomUUID()}.sqlite`);
+    process.env.DATABASE_PATH = v6Path;
+
+    try {
+      const db = getDb();
+      runMigrations(db, MIGRATIONS.slice(0, 6));
+      const ts = "2026-10-01T10:00:00.000Z";
+      db.prepare("INSERT INTO currencies (code, name, symbol, minor_unit, is_base) VALUES ('UYU', 'Uruguayan Peso', '$U', 2, 1)").run();
+      db.prepare("INSERT INTO users (id, email, display_name, username, created_at) VALUES (?, 'm@test.local', 'm', 'm', ?)").run(LOCAL_USER_ID, ts);
+      const b1 = Number(
+        db
+          .prepare("INSERT INTO bills (user_id, name, amount_minor, currency_code, due_day, is_active, created_at, updated_at) VALUES (?, 'Electricity', 323390, 'UYU', 15, 1, ?, ?)")
+          .run(LOCAL_USER_ID, ts, ts).lastInsertRowid
+      );
+      const b2 = Number(
+        db
+          .prepare("INSERT INTO bills (user_id, name, amount_minor, currency_code, due_day, is_active, created_at, updated_at) VALUES (?, 'Water', 150000, 'UYU', 20, 1, ?, ?)")
+          .run(LOCAL_USER_ID, ts, ts).lastInsertRowid
+      );
+
+      // Now upgrade to v7 via migrate() and ingest receipts by legacy billId and billName.
+      migrate();
+
+      const res = ingestReceipts(
+        {
+          receipts: [
+            makeReceipt({ receiptKey: makeKey("e"), service: "UTE", billId: b1, billMonth: "2026-11" }),
+            makeReceipt({ receiptKey: makeKey("f"), service: "OSE", billName: "  water ", billMonth: "2026-11" })
+          ]
+        },
+        FIXED_NOW
+      );
+      expect(res.inserted).toBe(2);
+      expect(res.linked).toBe(2);
+      expect(res.linkWarnings).toBe(0);
+
+      const links = listCommitmentPaymentLinks();
+      expect(links.map((l) => l.commitmentId).sort((a, b) => a - b)).toEqual([b1, b2].sort((a, b) => a - b));
+    } finally {
+      closeDb();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        fs.rmSync(v6Path + suffix, { force: true });
+      }
+      process.env.DATABASE_PATH = dbPath;
+    }
   });
 });

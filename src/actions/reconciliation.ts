@@ -43,3 +43,54 @@ export async function undoPairConfirmationAction(form: FormData) {
   catch (error) { redirect(`/?month=${month}&reconciliation=${reconciliationErrorCode(error)}#actual-spending`); }
   redirect(`/?month=${month}#actual-spending`);
 }
+
+export async function confirmPairInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+  month: string;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!MONTH.test(input.month)) return { ok: false, errorCode: "unexpected" };
+  try {
+    confirmPair(input.bankId, input.splitwiseId, input.month);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}
+
+export async function setPairExclusionInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+  excluded: boolean;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  try {
+    setPairExclusion(input.bankId, input.splitwiseId, input.excluded);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}
+
+export async function undoPairConfirmationInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  try {
+    removePairConfirmation(input.bankId, input.splitwiseId);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}

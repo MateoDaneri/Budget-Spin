@@ -24,10 +24,21 @@ export const FORM_ERROR_MESSAGES = {
   "invalid-currency-code": "Currency code must be exactly three letters, like GBP.",
   "invalid-currency-details": "Currency name must be at most 64 characters and the symbol at most 8.",
   "invalid-minor-unit": "Minor unit must be a whole number from 0 to 6.",
-  "currency-exists": "That currency already exists. Its minor unit cannot be changed because stored amounts depend on it."
+  "currency-exists": "That currency already exists. Its minor unit cannot be changed because stored amounts depend on it.",
+  "unauthorized": "Your session has expired. Sign in again.",
+  "commitment-not-found": "That commitment could not be found.",
+  "invalid-commitment-rule": "Could not save the rule. Check the currency, merchant or transfer destination. Own accounts cannot be used, and confirmed rules on manual obligations require an exact merchant or a transfer with bank and last 3 or 4 digits.",
+  "transaction-not-trackable": "That movement cannot be tracked as a commitment.",
+  "invalid-category": "The selected category is not valid.",
+  "invalid-contact": "Could not save the contact name.",
+  "invalid-review": "Invalid review decision."
 } as const;
 
 export type FormErrorCode = keyof typeof FORM_ERROR_MESSAGES | "unexpected";
+
+export type ActionResult<T = undefined> = T extends undefined
+  ? { ok: true } | { ok: false; errorCode: FormErrorCode }
+  : { ok: true; data: T } | { ok: false; errorCode: FormErrorCode };
 
 export const GENERIC_FORM_ERROR = "Something went wrong. Please try again.";
 
