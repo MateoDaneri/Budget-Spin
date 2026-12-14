@@ -104,8 +104,10 @@ export function sanitizeMerchantForClassifier(raw: string): string | null {
     .normalize("NFKC")
     // Strip ASCII/C1 control chars (\p{Cc}) and Unicode zero-width / bidirectional override chars.
     .replace(/[\p{Cc}\u200B-\u200F\u202A-\u202E\u2066-\u2069]/gu, " ")
+    // Strip any 4+ digit sequence (card digits, account/reference/terminal IDs) so no identifier leaks.
+    .replace(/\d{4,}/g, " ")
     // Keep only standard letters, numbers, spaces, and common merchant punctuation.
-    .replace(/[^\p{L}\p{N}\s&.'+\-/*]/gu, " ")
+    .replace(/[^\p{L}\p{N}\s&.'+\-/]/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, MAX_MERCHANT_CHARS)
