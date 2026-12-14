@@ -65,11 +65,14 @@ export async function categorizeUncategorizedItauMerchants(options?: {
   }
 
   const db = getDb();
-  const expenseCategories = listCategories("expense", false);
-  const otherCategory = expenseCategories.find((c) => c.name.trim().toLowerCase() === "other");
+  const allExpenseCategories = listCategories("expense", false);
+  const activeExpenseCategories = allExpenseCategories.filter((c) => c.isActive);
+  const otherCategory =
+    activeExpenseCategories.find((c) => c.name.trim().toLowerCase() === "other") ??
+    allExpenseCategories.find((c) => c.name.trim().toLowerCase() === "other");
   const otherId = otherCategory?.id ?? null;
 
-  const nonOtherCategories = expenseCategories.filter((c) => c.name.trim().toLowerCase() !== "other");
+  const nonOtherCategories = activeExpenseCategories.filter((c) => c.name.trim().toLowerCase() !== "other");
   if (nonOtherCategories.length === 0) {
     return {
       evaluatedMerchants: 0,
@@ -229,7 +232,7 @@ export async function categorizeUncategorizedItauMerchants(options?: {
   const { accepted, skipped } = await classifyMerchantsWithGemini({
     config,
     merchants: batch,
-    categories: expenseCategories.map((c) => ({ id: c.id, name: c.name })),
+    categories: activeExpenseCategories.map((c) => ({ id: c.id, name: c.name })),
     fetcher: options?.fetcher
   });
 

@@ -103,7 +103,7 @@ Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending C
 
 | # | Route | Label | Role | Legacy redirects (`force-dynamic`) |
 |---|---|---|---|---|
-| 1 | `/` | Overview | Unified dashboard: Real net & balance, Needs Attention queue, Planned projection, clickable Spent vs Plan (opens per-currency Plan vs Observed breakdown in the Inspector), embedded Observed Spending analytics (category donut, 6m/12m stacked month-over-month chart with category focus mode, daily cumulative pace, top merchants, inline `CategoryPill` recategorization, Gemini Flash trigger), 6-month trend & Month Summary Inspector | `/spending` → `/?…#spending-breakdown` |
+| 1 | `/` | Overview | Unified dashboard: Real net & balance, Needs Attention queue, Planned projection, clickable Spent vs Plan (opens dedicated full-page `/plan-vs-actual?month=…&currency=…` reconciliation view with variance bridge & movement explorer), embedded Observed Spending analytics (category donut, 6m/12m stacked month-over-month chart with category focus mode, daily cumulative pace, top merchants, inline `CategoryPill` recategorization, Gemini Flash trigger), 6-month trend & Month Summary Inspector | `/spending` → `/?…#spending-breakdown` |
 | 2 | `/commitments` | Commitments | Unified Obligations (`Due`), Auto Subscriptions (`Auto`), and Category Budgets (`Budgets`) + Visa statements & Month Evidence Inspector | `/bills` → `/commitments?tab=due`, `/expenses` → `/commitments?tab=auto` |
 | 3 | `/transactions` | Activity | Bank & Receipts (Latest 200, search incl. `?q=`, filter pills, `sender_auth` badges, inline auto-save `CategoryPill`) + on-demand `Splitwise` tab (balances, pair reconciliation, `BalanceHistory`) | `/splitwise` → `/transactions?tab=splitwise` |
 | 4 | `/plans` | Plans | Savings goals & purchase checklists projected against `listBudgetedCommitments()` | — |
@@ -116,7 +116,7 @@ Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending C
   - `SplitWorkspace.tsx` & `AppShell.tsx`: collapsible left sidebar (icon rail persisted in `localStorage`) and collapsible desktop right inspector (`expandSignal` auto-expands on drill-down), plus mobile Inspector sheet with `← Back`.
   - `app/globals.css`: modular Swiss Precision dark-first + crisp light mode token system (`100dvh` 3-column desktop, `58px` icon rail at `680px–1023px`, 5-tab mobile bottom nav with `safe-area-inset-bottom` at `< 680px`).
 - Legacy redirect pages validate `month` (`/^\d{4}-(0[1-9]|1[0-2])$/`) and allowlist `error` codes (`FORM_ERROR_MESSAGES` / `"unexpected"`) before redirecting.
-- `/login` lives outside the nav; `/` is active only on the exact path, other links also match their sub-paths.
+- `/login` lives outside the nav; `/` is active on `/` and its `/plan-vs-actual` drill-down, other links also match their sub-paths.
 - **Security note:** navigation is presentation only; hiding a link does not protect a route. Access is decided by `proxy.ts` / `decideAccess` (matcher covers every path except Next static assets and the favicon). All Server Actions in `commitments.ts`, `settings.ts`, `balance.ts`, `bills.ts`, `transactions.ts`, `reconciliation.ts`, `import-categories.ts`, and `forms.ts` verify `await getCurrentSession()` server-side. On `/transactions`, `getSplitwiseBalances()` runs only when `tab === "splitwise"` and after confirming the session.
 
 ## Finance integrations — branch `claude/feature-conciliacion`

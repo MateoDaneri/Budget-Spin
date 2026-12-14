@@ -32,6 +32,10 @@ export const FORM_ERROR_MESSAGES = {
   "invalid-contact": "Could not save the contact name.",
   "invalid-review": "Invalid review decision.",
   "gemini-not-configured": "Gemini categorization is not configured on the server (set GEMINI_API_KEY).",
+  "gemini-auth-failed": "Gemini rejected the configured API key (401/403). Check GEMINI_API_KEY on the server.",
+  "gemini-rate-limited": "Gemini rate limit or quota reached (429). Wait a moment and try again.",
+  "gemini-timeout": "Gemini took too long to respond. Please try again.",
+  "gemini-invalid-response": "Gemini returned an incomplete or invalid classification payload. Please try again.",
   "gemini-categorize-failed": "Could not categorize merchants with Gemini right now. Please try again."
 } as const;
 

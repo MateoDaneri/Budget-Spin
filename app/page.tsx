@@ -4,7 +4,6 @@ import {
   type OverviewCategoryMix,
   type OverviewCurrencyCard,
   type OverviewPlanBar,
-  type OverviewPlanCurrencyBreakdown,
   type OverviewTrendPoint
 } from "@/app/components/OverviewWorkspace";
 import { isGeminiConfigured } from "@/src/categorize/gemini";
@@ -43,7 +42,6 @@ import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/financ
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
 import { comparePlanWithObserved, plannedExpenseByCurrency } from "@/src/finance/plan-vs-actual";
-import { countOccurrencesInMonth } from "@/src/finance/recurrence";
 import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
 import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
 
@@ -84,7 +82,7 @@ export default async function DashboardPage({ searchParams }: Props) {
     transactions,
     ownDestinations
   });
-  const { adjusted: adjustedMonthCommitments, deductions: monthDeductions } = deductCardBilledCommitments({
+  const { adjusted: adjustedMonthCommitments } = deductCardBilledCommitments({
     month,
     budgetedCommitments,
     cardBilledIds
@@ -220,42 +218,6 @@ export default async function DashboardPage({ searchParams }: Props) {
     observedPercent: c.observedPercent
   }));
 
-  const planBreakdowns: OverviewPlanCurrencyBreakdown[] = planComparison.map((c) => {
-    const items = budgetedCommitments
-      .filter((item) => item.currencyCode === c.currency)
-      .flatMap((item) => {
-        const occ = countOccurrencesInMonth({ ...item, month });
-        if (occ === 0) return [];
-        const grossMinor = occ * item.amountMinor;
-        const deduction = monthDeductions.get(item.id);
-        const netMinor = deduction ? deduction.netMinor : grossMinor;
-        return [
-          {
-            id: item.id,
-            name: item.description,
-            categoryName: item.categoryName,
-            isOptional: item.isOptional,
-            isCardPayment: Boolean(item.isCardPayment),
-            isCardBilled: cardBilledIds.has(item.id),
-            grossFormatted: showAmount(c.currency, grossMinor),
-            deductedFormatted: deduction ? showAmount(c.currency, deduction.deductedMinor) : null,
-            netFormatted: showAmount(c.currency, netMinor),
-            netMinor
-          }
-        ];
-      })
-      .sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
-
-    return {
-      currency: c.currency,
-      status: c.status,
-      plannedFormatted: c.plannedMinor !== null ? showAmount(c.currency, c.plannedMinor) : null,
-      observedFormatted: showAmount(c.currency, c.observedMinor),
-      differenceFormatted: c.differenceMinor !== null ? showAmount(c.currency, Math.abs(c.differenceMinor)) : null,
-      plannedItems: items
-    };
-  });
-
   const spendingReport = buildMonthlySpendingReport({
     month,
     monthsCount,
@@ -353,7 +315,6 @@ export default async function DashboardPage({ searchParams }: Props) {
       currencyCards={currencyCards}
       attention={attention}
       planBars={planBars}
-      planBreakdowns={planBreakdowns}
       spendingReport={spendingReport}
       currencies={currencies}
       expenseCategories={expenseCategories}

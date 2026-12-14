@@ -1,0 +1,574 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { CategoryPill, type CategoryOption } from "@/app/components/ui/CategoryPill";
+import { ChevronLeftIcon } from "@/app/components/ui/Icons";
+import type { Currency } from "@/src/db/repository";
+import { formatMoney } from "@/src/finance/money";
+import type {
+  PlanBreakdownBucket,
+  PlanVsActualCurrencyBreakdown
+} from "@/src/finance/plan-vs-actual-breakdown";
+
+type Props = {
+  month: string;
+  monthLabel: string;
+  prevMonth: string;
+  nextMonth: string;
+  todayMonth: string;
+  initialCurrency: string;
+  initialBucketId: string | null;
+  currencies: Currency[];
+  categories: CategoryOption[];
+  breakdowns: PlanVsActualCurrencyBreakdown[];
+};
+
+type MethodFilter = "all" | "credit" | "debit" | "splitwise";
+type SortMode = "largest" | "newest";
+
+function fmt(amountMinor: number, code: string, currencies: Currency[]): string {
+  const unit = currencies.find((c) => c.code === code);
+  return unit ? formatMoney(amountMinor, unit) : `${code} ${amountMinor}`;
+}
+
+function fmtSigned(amountMinor: number, code: string, currencies: Currency[]): string {
+  if (amountMinor === 0) return fmt(0, code, currencies);
+  const sign = amountMinor > 0 ? "+" : "-";
+  return `${sign}${fmt(Math.abs(amountMinor), code, currencies)}`;
+}
+
+function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; className: string } {
+  if (bucket.kind === "unplanned") {
+    return { label: "Unplanned", className: "badge-warn" };
+  }
+  if (bucket.kind === "card_pool") {
+    if (bucket.deltaMinor > 0) return { label: "Over estimate", className: "badge-danger" };
+    if (bucket.isPaid) return { label: "Paid", className: "badge-ok" };
+    return { label: "Within estimate", className: "badge-ok" };
+  }
+  if (bucket.kind === "budget_only") {
+    if (bucket.deltaMinor > 0) return { label: "Over budget", className: "badge-danger" };
+    return { label: "Within budget", className: "badge-ok" };
+  }
+  if (bucket.isPaid) {
+    return { label: bucket.paidAt ? `Paid ${bucket.paidAt.slice(5)}` : "Paid", className: "badge-ok" };
+  }
+  if (bucket.observedMinor > 0) {
+    if (bucket.deltaMinor > 0) return { label: "Price up", className: "badge-warn" };
+    return { label: "Charged", className: "badge-ok" };
+  }
+  if (bucket.status === "overdue" || bucket.status === "missed") {
+    return { label: bucket.status === "overdue" ? "Overdue" : "Missed", className: "badge-danger" };
+  }
+  return { label: "Pending", className: "badge-neutral" };
+}
+
+function methodLabel(method: "credit" | "debit" | "splitwise" | null): string | null {
+  if (method === "credit") return "Credit";
+  if (method === "debit") return "Debit";
+  if (method === "splitwise") return "Splitwise";
+  return null;
+}
+
+export function PlanVsActualWorkspace(props: Props) {
+  const [selectedCurrency, setSelectedCurrency] = useState(props.initialCurrency);
+  const [selectedBucketId, setSelectedBucketId] = useState<string | null>(props.initialBucketId);
+  const [methodFilter, setMethodFilter] = useState<MethodFilter>("all");
+  const [sortMode, setSortMode] = useState<SortMode>("largest");
+  const [query, setQuery] = useState("");
+
+  const active = useMemo(
+    () =>
+      props.breakdowns.find((b) => b.currency === selectedCurrency) ??
+      props.breakdowns[0] ??
+      null,
+    [props.breakdowns, selectedCurrency]
+  );
+
+  const selectedBucket = useMemo(
+    () => (active && selectedBucketId ? active.buckets.find((b) => b.id === selectedBucketId) ?? null : null),
+    [active, selectedBucketId]
+  );
+
+  const filteredMovements = useMemo(() => {
+    if (!active) return [];
+    const normalizedQuery = query.trim().toLowerCase();
+    const list = active.movements.filter((m) => {
+      if (selectedBucket && m.bucketId !== selectedBucket.id) return false;
+      if (methodFilter !== "all" && m.paymentMethod !== methodFilter) return false;
+      if (normalizedQuery) {
+        const hay = `${m.description} ${m.categoryName} ${m.bucketLabel}`.toLowerCase();
+        if (!hay.includes(normalizedQuery)) return false;
+      }
+      return true;
+    });
+
+    if (sortMode === "largest") {
+      return [...list].sort(
+        (a, b) => Math.abs(b.amountMinor) - Math.abs(a.amountMinor) || b.date.localeCompare(a.date)
+      );
+    }
+    return list;
+  }, [active, selectedBucket, methodFilter, sortMode, query]);
+
+  const filteredSumMinor = useMemo(
+    () => filteredMovements.reduce((sum, m) => sum + m.amountMinor, 0),
+    [filteredMovements]
+  );
+
+  const pctOfPlan =
+    active && active.hasPlan && active.plannedTotalMinor > 0
+      ? Math.round((active.observedTotalMinor / active.plannedTotalMinor) * 100)
+      : null;
+
+  const switchCurrency = (code: string) => {
+    setSelectedCurrency(code);
+    setSelectedBucketId(null);
+    setMethodFilter("all");
+    setQuery("");
+  };
+
+  return (
+    <div className="ws-single">
+      {/* Header */}
+      <header className="ws-header">
+        <div>
+          <Link
+            href={`/?month=${props.month}`}
+            className="btn btn-ghost btn-sm"
+            style={{ paddingLeft: 0, marginBottom: 4 }}
+          >
+            <ChevronLeftIcon size={14} />
+            <span>Back to Overview</span>
+          </Link>
+          <h1 className="ws-title">Plan vs Observed · {props.monthLabel}</h1>
+          <p className="ws-subtitle">
+            Exact reconciliation between planned commitments and observed spending
+          </p>
+        </div>
+        <div className="ws-actions">
+          {props.breakdowns.length > 1 ? (
+            <div className="tab-bar" role="tablist" aria-label="Currency">
+              {props.breakdowns.map((b) => (
+                <button
+                  key={b.currency}
+                  type="button"
+                  role="tab"
+                  aria-selected={active?.currency === b.currency}
+                  className={`tab-btn ${active?.currency === b.currency ? "active" : ""}`}
+                  onClick={() => switchCurrency(b.currency)}
+                >
+                  {b.currency}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <nav className="month-picker" aria-label="Choose month">
+            <Link
+              href={`/plan-vs-actual?month=${props.prevMonth}&currency=${active?.currency ?? selectedCurrency}`}
+              aria-label="Previous month"
+            >
+              ←
+            </Link>
+            <Link href={`/plan-vs-actual?month=${props.todayMonth}&currency=${active?.currency ?? selectedCurrency}`}>
+              Today
+            </Link>
+            <Link
+              href={`/plan-vs-actual?month=${props.nextMonth}&currency=${active?.currency ?? selectedCurrency}`}
+              aria-label="Next month"
+            >
+              →
+            </Link>
+          </nav>
+        </div>
+      </header>
+
+      {!active ? (
+        <section className="card">
+          <p className="muted" style={{ margin: 0 }}>
+            No budgeted commitments or observed spending recorded for {props.monthLabel}.
+          </p>
+        </section>
+      ) : (
+        <>
+          {/* 4-KPI Summary Strip */}
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span>Planned ({active.currency})</span>
+                <Link href={`/commitments?month=${props.month}`} className="subtle">
+                  Edit →
+                </Link>
+              </div>
+              <div className="kpi-value">
+                {active.hasPlan ? fmt(active.plannedTotalMinor, active.currency, props.currencies) : "—"}
+              </div>
+              <div className="subtle">
+                {active.buckets.filter((b) => b.kind !== "unplanned").length} planned bucket
+                {active.buckets.filter((b) => b.kind !== "unplanned").length === 1 ? "" : "s"}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span>Observed ({active.currency})</span>
+                <Link href={`/transactions?month=${props.month}`} className="subtle">
+                  Activity →
+                </Link>
+              </div>
+              <div className="kpi-value">
+                {fmt(active.observedTotalMinor, active.currency, props.currencies)}
+              </div>
+              <div className="subtle">
+                {active.movements.length} movement{active.movements.length === 1 ? "" : "s"}
+                {pctOfPlan !== null ? ` · ${pctOfPlan}% of plan` : ""}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span>
+                  {active.status === "over"
+                    ? "Over plan"
+                    : active.status === "under"
+                      ? "Under plan"
+                      : active.status === "on-plan"
+                        ? "On plan"
+                        : "Unplanned"}
+                </span>
+                <span
+                  className={`badge ${
+                    active.status === "over"
+                      ? "badge-danger"
+                      : active.status === "under"
+                        ? "badge-ok"
+                        : active.status === "on-plan"
+                          ? "badge-warn"
+                          : "badge-neutral"
+                  }`}
+                >
+                  {active.status === "over"
+                    ? "Over"
+                    : active.status === "under"
+                      ? "Under"
+                      : active.status === "on-plan"
+                        ? "Exact"
+                        : "No plan"}
+                </span>
+              </div>
+              <div
+                className="kpi-value"
+                style={{
+                  color:
+                    active.status === "over"
+                      ? "var(--danger)"
+                      : active.status === "under"
+                        ? "var(--ok)"
+                        : "var(--text)"
+                }}
+              >
+                {active.varianceMinor !== null
+                  ? fmtSigned(active.varianceMinor, active.currency, props.currencies)
+                  : fmt(active.observedTotalMinor, active.currency, props.currencies)}
+              </div>
+              <div className="subtle">
+                {active.unplannedObservedMinor > 0
+                  ? `${fmt(active.unplannedObservedMinor, active.currency, props.currencies)} outside plan (${active.unplannedCount})`
+                  : "All observed spending mapped to plan buckets"}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span>Still pending in plan</span>
+                {active.pendingCount > 0 ? (
+                  <span className="badge badge-warn">{active.pendingCount} unpaid</span>
+                ) : (
+                  <span className="badge badge-ok">Clear</span>
+                )}
+              </div>
+              <div className="kpi-value">
+                {fmt(active.pendingPlannedMinor, active.currency, props.currencies)}
+              </div>
+              <div className="subtle">
+                {active.pendingCount > 0
+                  ? "Unpaid obligations / auto subs not yet observed"
+                  : "No unpaid non-card commitments remaining"}
+              </div>
+            </div>
+          </div>
+
+          {/* Variance Bridge Table */}
+          <section className="card" aria-label="Variance breakdown by bucket">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Where the difference comes from</h2>
+                <span className="subtle">
+                  Click any row to filter the movements below · sorted by largest overrun first
+                </span>
+              </div>
+              {selectedBucket ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSelectedBucketId(null)}
+                >
+                  Show all buckets ✕
+                </button>
+              ) : null}
+            </div>
+
+            <div className="pva-table-wrap">
+              <table className="pva-table">
+                <thead>
+                  <tr>
+                    <th>Bucket</th>
+                    <th>Status</th>
+                    <th className="num">Planned</th>
+                    <th className="num">Observed</th>
+                    <th className="num">Difference</th>
+                    <th className="num">Movements</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {active.buckets.map((bucket) => {
+                    const isSelected = selectedBucket?.id === bucket.id;
+                    const statusBadge = bucketStatusBadge(bucket);
+                    const deltaColor =
+                      bucket.deltaMinor > 0
+                        ? "var(--danger)"
+                        : bucket.deltaMinor < 0
+                          ? "var(--ok)"
+                          : "var(--text-2)";
+
+                    return (
+                      <tr
+                        key={bucket.id}
+                        className={isSelected ? "selected" : ""}
+                        onClick={() =>
+                          setSelectedBucketId(isSelected ? null : bucket.id)
+                        }
+                      >
+                        <td>
+                          <div className="pva-bucket-name">
+                            <span>{bucket.name}</span>
+                            {bucket.isOptional ? (
+                              <span className="badge badge-neutral">Optional</span>
+                            ) : null}
+                            {bucket.commitmentId !== null ? (
+                              <Link
+                                href={`/commitments?month=${props.month}&id=${bucket.commitmentId}`}
+                                className="subtle"
+                                style={{ fontSize: 11.5, marginLeft: 4 }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                Edit →
+                              </Link>
+                            ) : null}
+                          </div>
+                          <div className="subtle" style={{ fontSize: 11.5 }}>
+                            {bucket.subtitle}
+                            {bucket.kind === "manual" && bucket.isPaid && bucket.observedMinor === 0
+                              ? " · Paid outside card purchases"
+                              : ""}
+                          </div>
+                          {bucket.subItems.length > 0 ? (
+                            <div className="pva-subitems">
+                              {bucket.subItems.map((sub) => (
+                                <Link
+                                  key={sub.commitmentId}
+                                  href={`/commitments?month=${props.month}&id=${sub.commitmentId}`}
+                                  className="pva-subchip"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <span>{sub.name}</span>
+                                  <span className="mono">
+                                    {sub.isCardPayment
+                                      ? `Est ${fmt(sub.plannedMinor, active.currency, props.currencies)}`
+                                      : `${fmt(sub.observedMinor || sub.plannedMinor, active.currency, props.currencies)} on card`}
+                                  </span>
+                                </Link>
+                              ))}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <span className={`badge ${statusBadge.className}`}>{statusBadge.label}</span>
+                        </td>
+                        <td className="num mono">
+                          {bucket.plannedMinor > 0
+                            ? fmt(bucket.plannedMinor, active.currency, props.currencies)
+                            : "—"}
+                        </td>
+                        <td className="num mono">
+                          {fmt(bucket.observedMinor, active.currency, props.currencies)}
+                        </td>
+                        <td className="num mono" style={{ color: deltaColor, fontWeight: 600 }}>
+                          {fmtSigned(bucket.deltaMinor, active.currency, props.currencies)}
+                        </td>
+                        <td className="num mono muted">{bucket.movementCount}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={2}>
+                      <strong>Total ({active.currency})</strong>
+                    </td>
+                    <td className="num mono">
+                      <strong>
+                        {active.hasPlan
+                          ? fmt(active.plannedTotalMinor, active.currency, props.currencies)
+                          : "—"}
+                      </strong>
+                    </td>
+                    <td className="num mono">
+                      <strong>{fmt(active.observedTotalMinor, active.currency, props.currencies)}</strong>
+                    </td>
+                    <td
+                      className="num mono"
+                      style={{
+                        color:
+                          active.varianceMinor !== null && active.varianceMinor > 0
+                            ? "var(--danger)"
+                            : active.varianceMinor !== null && active.varianceMinor < 0
+                              ? "var(--ok)"
+                              : "var(--text)",
+                        fontWeight: 700
+                      }}
+                    >
+                      {active.varianceMinor !== null
+                        ? fmtSigned(active.varianceMinor, active.currency, props.currencies)
+                        : fmt(active.observedTotalMinor, active.currency, props.currencies)}
+                    </td>
+                    <td className="num mono">
+                      <strong>{active.movements.length}</strong>
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </section>
+
+          {/* Full Movements Explorer */}
+          <section className="card" aria-label="Observed movements in breakdown">
+            <div className="card-header" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <h2 className="card-title">
+                  {selectedBucket
+                    ? `Movements in ${selectedBucket.name} (${filteredMovements.length})`
+                    : `All observed movements in ${active.currency} (${filteredMovements.length})`}
+                </h2>
+                <span className="subtle">
+                  Showing{" "}
+                  <span className="mono">{fmt(filteredSumMinor, active.currency, props.currencies)}</span>
+                  {selectedBucket ? ` · filtered to ${selectedBucket.name}` : ""}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  type="search"
+                  className="search-input"
+                  style={{ width: 200 }}
+                  placeholder="Filter merchant or category…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label="Filter movements"
+                />
+                <div className="tab-bar" role="group" aria-label="Payment method filter">
+                  {(
+                    [
+                      ["all", "All"],
+                      ["credit", "Credit"],
+                      ["debit", "Debit"],
+                      ["splitwise", "Splitwise"]
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`tab-btn ${methodFilter === key ? "active" : ""}`}
+                      onClick={() => setMethodFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="tab-bar" role="group" aria-label="Sort movements">
+                  <button
+                    type="button"
+                    className={`tab-btn ${sortMode === "largest" ? "active" : ""}`}
+                    onClick={() => setSortMode("largest")}
+                  >
+                    Largest
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${sortMode === "newest" ? "active" : ""}`}
+                    onClick={() => setSortMode("newest")}
+                  >
+                    Newest
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {filteredMovements.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>
+                No observed movements match the current filter.
+              </p>
+            ) : (
+              <div className="list-group">
+                {filteredMovements.map((m) => {
+                  const badge = methodLabel(m.paymentMethod);
+                  return (
+                    <div key={m.key} className="list-row" style={{ cursor: "default" }}>
+                      <div className="list-row-main">
+                        <div className="list-row-title">{m.description}</div>
+                        <div className="list-row-meta">
+                          <span className="mono">{m.date}</span>
+                          {badge ? <span className="badge badge-neutral">{badge}</span> : null}
+                          <span
+                            className={`badge ${
+                              m.bucketKind === "unplanned" ? "badge-warn" : "badge-neutral"
+                            }`}
+                          >
+                            {m.bucketLabel}
+                          </span>
+                          {m.isRefund ? <span className="badge badge-ok">Refund</span> : null}
+                          {m.isPaired && m.pairPaidMinor !== null ? (
+                            <span>
+                              · Your share (paid {fmt(m.pairPaidMinor, active.currency, props.currencies)})
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="list-row-right">
+                        <CategoryPill
+                          source={m.source}
+                          id={m.refId}
+                          categoryId={m.categoryId}
+                          categoryName={m.categoryName}
+                          categories={props.categories}
+                        />
+                        <span
+                          className="list-row-amount"
+                          style={{ color: m.amountMinor < 0 ? "var(--ok)" : "var(--text)" }}
+                        >
+                          {fmt(m.amountMinor, active.currency, props.currencies)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,341 @@
+import { describe, expect, it } from "vitest";
+import type { Transaction } from "@/src/db/repository";
+import { calculateActualMonth } from "@/src/finance/actual-spending";
+import {
+  commitmentsForMonth,
+  detectCardBilledCommitmentIds,
+  type BudgetedCommitment,
+  type Commitment,
+  type CommitmentRuleSet
+} from "@/src/finance/commitments";
+import { buildPlanVsActualBreakdowns } from "@/src/finance/plan-vs-actual-breakdown";
+import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
+
+const MINOR_UNITS = new Map<string, number>([
+  ["UYU", 2],
+  ["USD", 2]
+]);
+
+function makeTxn(overrides: Partial<Transaction> & { id: number }): Transaction {
+  return {
+    userId: "user-1",
+    txnDate: "2026-12-05",
+    description: "MERCHANT",
+    currencyCode: "UYU",
+    amountMinor: 100_00,
+    categoryId: 10,
+    cardNetwork: "Visa",
+    cardLast4: "1234",
+    source: "itau_email",
+    messageId: `msg-${overrides.id}`,
+    rawExcerpt: null,
+    status: "confirmed",
+    kind: "purchase",
+    paymentMethod: "credit",
+    isBillPayment: false,
+    isRefund: false,
+    counterpartyBank: null,
+    counterpartyLast4: null,
+    createdAt: "2026-12-05T12:00:00.000Z",
+    senderAuth: "pass",
+    ...overrides
+  };
+}
+
+function makeCommitment(overrides: Partial<Commitment> & { id: number; name: string }): Commitment {
+  return {
+    userId: "user-1",
+    paymentMode: "manual",
+    budgetRole: "committed",
+    categoryId: 1,
+    categoryName: "General",
+    currencyCode: "UYU",
+    amountMinor: 100_00,
+    fxRateToBase: null,
+    frequency: "monthly",
+    customInterval: null,
+    customUnit: null,
+    customAnchor: null,
+    customDayOfMonth: null,
+    customDayOfWeek: null,
+    dueDay: 10,
+    startDate: "2026-01-01",
+    endDate: null,
+    isActive: true,
+    isCardPayment: false,
+    legacyBillId: null,
+    legacyExpenseId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...overrides
+  };
+}
+
+function toBudgeted(c: Commitment): BudgetedCommitment {
+  return {
+    id: c.id,
+    userId: c.userId,
+    categoryId: c.categoryId,
+    categoryName: c.categoryName,
+    description: c.name,
+    currencyCode: c.currencyCode!,
+    amountMinor: c.amountMinor!,
+    fxRateToBase: c.fxRateToBase,
+    frequency: c.frequency,
+    customInterval: c.customInterval,
+    customUnit: c.customUnit,
+    customAnchor: c.customAnchor,
+    customDayOfMonth: c.customDayOfMonth,
+    customDayOfWeek: c.customDayOfWeek,
+    isOptional: c.budgetRole === "optional",
+    startDate: c.startDate,
+    endDate: c.endDate,
+    isActive: c.isActive,
+    isCardPayment: c.isCardPayment,
+    matchKey: null
+  };
+}
+
+describe("buildPlanVsActualBreakdowns", () => {
+  it("reconciles Planned vs Observed 1:1 with card pool, card-billed subs, pending obligations, refunds, Splitwise pairs, and unplanned debit", () => {
+    const month = "2026-12";
+    const cardCommitment = makeCommitment({
+      id: 1,
+      name: "Crédito Itaú",
+      paymentMode: "manual",
+      amountMinor: 30_000_00,
+      isCardPayment: true,
+      categoryId: 2,
+      categoryName: "Vida"
+    });
+    const parkingCommitment = makeCommitment({
+      id: 2,
+      name: "Estacionamiento",
+      paymentMode: "manual",
+      amountMinor: 3_900_00,
+      categoryId: 3,
+      categoryName: "Auto"
+    });
+    const crunchyCommitment = makeCommitment({
+      id: 3,
+      name: "Crunchyroll",
+      paymentMode: "automatic",
+      amountMinor: 99_00,
+      categoryId: 4,
+      categoryName: "Subscriptions"
+    });
+
+    const commitments = [cardCommitment, parkingCommitment, crunchyCommitment];
+    const budgetedCommitments = commitments.map(toBudgeted);
+
+    const rules: CommitmentRuleSet[] = [
+      {
+        id: 10,
+        userId: "user-1",
+        commitmentId: 3,
+        name: "Crunchyroll rule",
+        status: "confirmed",
+        rules: [{ kind: "merchant", value: "CRUNCHYROLL", bank: "", currencyCode: "UYU" }],
+        isActive: true,
+        legacyProfileId: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z"
+      }
+    ];
+
+    const transactions: Transaction[] = [
+      // Card-billed auto sub
+      makeTxn({ id: 101, description: "CRUNCHYROLL", amountMinor: 99_00, paymentMethod: "credit", categoryId: 4 }),
+      // Credit card purchase paired with Splitwise (paid 10,000, user owes 5,000)
+      makeTxn({ id: 102, txnDate: "2026-12-08", description: "SUPERMERCADO", amountMinor: 10_000_00, paymentMethod: "credit" }),
+      // Credit card purchase
+      makeTxn({ id: 103, txnDate: "2026-12-10", description: "ELECTRONICA", amountMinor: 28_000_00, paymentMethod: "credit" }),
+      // Credit card refund (-1,000)
+      makeTxn({ id: 104, txnDate: "2026-12-11", description: "ELECTRONICA REFUND", amountMinor: 1_000_00, paymentMethod: "credit", isRefund: true }),
+      // Unplanned debit purchase
+      makeTxn({ id: 105, txnDate: "2026-12-12", description: "PANADERIA DEBIT", amountMinor: 4_500_00, paymentMethod: "debit" })
+    ];
+
+    const shared: SavedSplitwiseExpense[] = [
+      // Pairs with txn 102 -> bank contribution becomes owed (5,000)
+      {
+        id: 201,
+        date: "2026-12-08",
+        description: "SUPERMERCADO",
+        currency: "UYU",
+        total: "10000.00",
+        paid: "10000.00",
+        owed: "5000.00",
+        payment: false,
+        deleted: false,
+        categoryId: 10
+      },
+      // Friend-paid Splitwise share -> unplanned Splitwise contribution (+1,200)
+      {
+        id: 202,
+        date: "2026-12-13",
+        description: "CENA AMIGOS",
+        currency: "UYU",
+        total: "2400.00",
+        paid: "0.00",
+        owed: "1200.00",
+        payment: false,
+        deleted: false,
+        categoryId: 10
+      }
+    ];
+
+    const ownDestinations = new Set<string>();
+    const cardBilledIds = detectCardBilledCommitmentIds({
+      commitments,
+      rules,
+      transactions,
+      ownDestinations
+    });
+    expect(cardBilledIds.has(3)).toBe(true);
+
+    const actual = calculateActualMonth(month, transactions, shared, MINOR_UNITS);
+    const commitmentRows = commitmentsForMonth({
+      month,
+      today: "2026-12-14",
+      commitments,
+      cycles: [],
+      rules,
+      links: [],
+      transactions,
+      ownDestinations
+    });
+
+    const breakdowns = buildPlanVsActualBreakdowns({
+      month,
+      budgetedCommitments,
+      cardBilledIds,
+      commitmentRows,
+      actual,
+      transactions,
+      shared,
+      categories: [
+        { id: 4, name: "Subscriptions" },
+        { id: 10, name: "Other" }
+      ]
+    });
+
+    expect(breakdowns).toHaveLength(1);
+    const uyu = breakdowns[0];
+    expect(uyu.currency).toBe("UYU");
+
+    // Planned = max(30,000, 99) + 3,900 = 33,900.00 (zero double-counting of Crunchyroll)
+    expect(uyu.plannedTotalMinor).toBe(33_900_00);
+    // Observed = 99 + 5,000 (paired) + 28,000 - 1,000 (refund) + 4,500 (debit) + 1,200 (splitwise) = 37,799.00
+    expect(uyu.observedTotalMinor).toBe(37_799_00);
+    expect(uyu.varianceMinor).toBe(3_899_00);
+    expect(uyu.status).toBe("over");
+
+    // Exact mathematical reconciliation across all buckets:
+    const sumPlanned = uyu.buckets.reduce((s, b) => s + b.plannedMinor, 0);
+    const sumObserved = uyu.buckets.reduce((s, b) => s + b.observedMinor, 0);
+    const sumDelta = uyu.buckets.reduce((s, b) => s + b.deltaMinor, 0);
+    expect(sumPlanned).toBe(uyu.plannedTotalMinor);
+    expect(sumObserved).toBe(uyu.observedTotalMinor);
+    expect(sumDelta).toBe(uyu.varianceMinor);
+
+    // Card bucket captures all credit card purchases (99 + 5,000 + 28,000 - 1,000 = 32,099) vs 30,000 estimate (+2,099)
+    const cardBucket = uyu.buckets.find((b) => b.id === "card")!;
+    expect(cardBucket.plannedMinor).toBe(30_000_00);
+    expect(cardBucket.observedMinor).toBe(32_099_00);
+    expect(cardBucket.deltaMinor).toBe(2_099_00);
+    expect(cardBucket.movementCount).toBe(4);
+    expect(cardBucket.subItems).toHaveLength(2);
+
+    // Unplanned captures debit (4,500) + Splitwise friend-paid (1,200) = 5,700
+    const unplannedBucket = uyu.buckets.find((b) => b.id === "unplanned")!;
+    expect(unplannedBucket.plannedMinor).toBe(0);
+    expect(unplannedBucket.observedMinor).toBe(5_700_00);
+    expect(unplannedBucket.deltaMinor).toBe(5_700_00);
+    expect(unplannedBucket.movementCount).toBe(2);
+
+    // Parking obligation is still pending
+    expect(uyu.pendingCount).toBe(1);
+    expect(uyu.pendingPlannedMinor).toBe(3_900_00);
+
+    // Biggest overrun buckets sort first (Unplanned +5,700, Card +2,099, Parking -3,900)
+    expect(uyu.buckets.map((b) => b.id)).toEqual(["unplanned", "card", "commitment-2"]);
+
+    // Paired movement carries original paidMinor metadata
+    const pairedMov = uyu.movements.find((m) => m.refId === 102)!;
+    expect(pairedMov.isPaired).toBe(true);
+    expect(pairedMov.amountMinor).toBe(5_000_00);
+    expect(pairedMov.pairPaidMinor).toBe(10_000_00);
+  });
+
+  it("attributes movements to budget_only category budgets when no card pool claims them and handles unpaid vs paid manual bills", () => {
+    const month = "2026-12";
+    const foodBudget = makeCommitment({
+      id: 10,
+      name: "Food budget",
+      paymentMode: "budget_only",
+      amountMinor: 15_000_00,
+      categoryId: 5,
+      categoryName: "Food"
+    });
+    const rentManual = makeCommitment({
+      id: 11,
+      name: "Rent",
+      paymentMode: "manual",
+      amountMinor: 20_000_00,
+      categoryId: 6,
+      categoryName: "Housing"
+    });
+
+    const commitments = [foodBudget, rentManual];
+    const budgetedCommitments = commitments.map(toBudgeted);
+    const transactions: Transaction[] = [
+      makeTxn({ id: 201, description: "DEVOTO", amountMinor: 8_000_00, paymentMethod: "debit", categoryId: 5 }),
+      makeTxn({ id: 202, description: "FARMACIA", amountMinor: 2_000_00, paymentMethod: "debit", categoryId: 7 })
+    ];
+
+    const actual = calculateActualMonth(month, transactions, [], MINOR_UNITS);
+    const commitmentRows = commitmentsForMonth({
+      month,
+      today: "2026-12-14",
+      commitments,
+      cycles: [{ commitmentId: 11, month, paidAt: "2026-12-03" }],
+      rules: [],
+      links: [],
+      transactions,
+      ownDestinations: new Set()
+    });
+
+    const [uyu] = buildPlanVsActualBreakdowns({
+      month,
+      budgetedCommitments,
+      cardBilledIds: new Set(),
+      commitmentRows,
+      actual,
+      transactions,
+      shared: [],
+      categories: [
+        { id: 5, name: "Food" },
+        { id: 6, name: "Housing" },
+        { id: 7, name: "Health" }
+      ]
+    });
+
+    expect(uyu.plannedTotalMinor).toBe(35_000_00);
+    expect(uyu.observedTotalMinor).toBe(10_000_00);
+    expect(uyu.buckets.reduce((s, b) => s + b.observedMinor, 0)).toBe(10_000_00);
+
+    const foodBucket = uyu.buckets.find((b) => b.id === "commitment-10")!;
+    expect(foodBucket.observedMinor).toBe(8_000_00);
+    expect(foodBucket.deltaMinor).toBe(-7_000_00);
+
+    const rentBucket = uyu.buckets.find((b) => b.id === "commitment-11")!;
+    expect(rentBucket.isPaid).toBe(true);
+    // Rent is paid via cycle toggle so pending count is 0
+    expect(uyu.pendingCount).toBe(0);
+    expect(uyu.pendingPlannedMinor).toBe(0);
+
+    const unplanned = uyu.buckets.find((b) => b.id === "unplanned")!;
+    expect(unplanned.observedMinor).toBe(2_000_00);
+  });
+});

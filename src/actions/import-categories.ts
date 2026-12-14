@@ -1,9 +1,9 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ActionResult } from "@/src/actions/error-codes";
+import type { ActionResult, FormErrorCode } from "@/src/actions/error-codes";
 import { getCurrentSession } from "@/src/auth/session";
-import { GeminiConfigError, isGeminiConfigured } from "@/src/categorize/gemini";
+import { GeminiConfigError, GeminiRequestError, isGeminiConfigured } from "@/src/categorize/gemini";
 import { categorizeUncategorizedItauMerchants, type CategorizeRunSummary } from "@/src/categorize/run-categorize";
 import { setTransactionCategory } from "@/src/db/repository";
 import { setSplitwiseCategory } from "@/src/splitwise/store";
@@ -42,6 +42,7 @@ export async function setCategoryInlineAction(input: {
     if (input.source === "splitwise") setSplitwiseCategory(input.id, input.categoryId);
     else setTransactionCategory(input.id, input.categoryId);
     revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/spending");
     revalidatePath("/commitments");
     revalidatePath("/transactions");
@@ -67,14 +68,31 @@ export async function categorizeItauWithGeminiAction(input?: {
   try {
     const summary = await categorizeUncategorizedItauMerchants({ month: input?.month });
     revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/spending");
     revalidatePath("/commitments");
     revalidatePath("/transactions");
     return { ok: true, data: summary };
   } catch (error) {
     if (error instanceof GeminiConfigError) {
+      console.error("[gemini-categorize] config error");
       return { ok: false, errorCode: "gemini-not-configured" };
     }
+    if (error instanceof GeminiRequestError) {
+      const statusPart = error.httpStatus ? ` status=${error.httpStatus}` : "";
+      console.error(`[gemini-categorize] code=${error.code}${statusPart} ${error.message}`);
+      const errorCodeMap: Record<GeminiRequestError["code"], FormErrorCode> = {
+        auth: "gemini-auth-failed",
+        rate_limited: "gemini-rate-limited",
+        timeout: "gemini-timeout",
+        invalid_response: "gemini-invalid-response",
+        network: "gemini-categorize-failed",
+        request_failed: "gemini-categorize-failed"
+      };
+      return { ok: false, errorCode: errorCodeMap[error.code] };
+    }
+    const name = error instanceof Error ? error.name : "UnknownError";
+    console.error(`[gemini-categorize] unexpected ${name}`);
     return { ok: false, errorCode: "gemini-categorize-failed" };
   }
 }
