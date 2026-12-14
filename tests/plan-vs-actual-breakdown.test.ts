@@ -136,9 +136,7 @@ describe("buildPlanVsActualBreakdowns", () => {
         status: "confirmed",
         rules: [{ kind: "merchant", value: "CRUNCHYROLL", bank: "", currencyCode: "UYU" }],
         isActive: true,
-        legacyProfileId: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z"
+        legacyProfileId: null
       }
     ];
 
