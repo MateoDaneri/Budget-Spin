@@ -288,7 +288,7 @@ describe("commitments domain engine & strict vs observational rules", () => {
       commitmentId: autoId,
       name: "Streaming Prefix",
       status: "confirmed",
-      rules: [{ kind: "merchant_prefix", value: "streamco", bank: "", currencyCode: "USD" }]
+      rules: [{ kind: "merchant_prefix", value: "streamco sub", bank: "", currencyCode: "USD" }]
     });
 
     // Budget-only category envelope.
@@ -650,6 +650,15 @@ describe("Phase A Server Actions (auth guard & structured results)", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/commitments");
 
     insertImportedTransaction({
+      txnDate: "2026-11-09T12:00:00.000Z",
+      description: "CAFE CENTRO",
+      currencyCode: "UYU",
+      amountMinor: 45000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "act-purchase-1"
+    });
+    insertImportedTransaction({
       txnDate: "2026-11-10T12:00:00.000Z",
       description: "ANTEL FIBRA",
       currencyCode: "UYU",
@@ -660,19 +669,21 @@ describe("Phase A Server Actions (auth guard & structured results)", () => {
       source: "itau_email",
       messageId: "act-1"
     });
-    const txn = listTransactions()[0];
+    const allTxns = listTransactions();
+    const purchaseTxn = allTxns.find((t) => t.kind === "purchase")!;
+    const transferTxn = allTxns.find((t) => t.kind === "transfer_out")!;
 
-    expect(await setCategoryInlineAction({ source: "transaction", id: txn.id, categoryId: cat.id })).toEqual({
+    expect(await setCategoryInlineAction({ source: "transaction", id: purchaseTxn.id, categoryId: cat.id })).toEqual({
       ok: true
     });
-    expect(await saveContactInlineAction({ transactionId: txn.id, name: "Antel", isOwn: false })).toEqual({ ok: true });
+    expect(await saveContactInlineAction({ transactionId: transferTxn.id, name: "Antel", isOwn: false })).toEqual({ ok: true });
     const contact = listContacts().find((c) => c.last4 === "5555")!;
     expect(contact.name).toBe("Antel");
 
     expect(await deleteContactInlineAction({ contactId: contact.id })).toEqual({ ok: true });
     expect(listContacts().some((c) => c.id === contact.id)).toBe(false);
 
-    expect(await reviewTransactionInlineAction({ id: txn.id, decision: "discarded" })).toEqual({ ok: true });
-    expect(listTransactions()[0].status).toBe("discarded");
+    expect(await reviewTransactionInlineAction({ id: transferTxn.id, decision: "discarded" })).toEqual({ ok: true });
+    expect(listTransactions().find((t) => t.id === transferTxn.id)?.status).toBe("discarded");
   });
 });
