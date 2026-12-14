@@ -6,6 +6,7 @@ import { confirmPendingTransactionsMigration } from "./0005_confirm_pending_tran
 import { receiptLinksMigration } from "./0006_receipt_links";
 import { commitmentsModelMigration } from "./0007_commitments_model";
 import { cardPaymentCommitmentMigration } from "./0008_card_payment_commitment";
+import { mergeExpenseGroupsIntoCategoriesMigration } from "./0009_merge_expense_groups_into_categories";
 import type { Migration } from "./types";
 
 /**
@@ -21,7 +22,8 @@ export const MIGRATIONS: readonly Migration[] = [
   confirmPendingTransactionsMigration,
   receiptLinksMigration,
   commitmentsModelMigration,
-  cardPaymentCommitmentMigration
+  cardPaymentCommitmentMigration,
+  mergeExpenseGroupsIntoCategoriesMigration
 ];
 
 export type { Migration } from "./types";

@@ -61,7 +61,6 @@ type Props = {
   currencies: Currency[];
   baseCurrencyCode: string;
   categories: Array<{ id: number; name: string }>;
-  groups: Array<{ id: number; name: string }>;
   visaStatements: SerializedVisaStatement[];
   cardPaidOn: string[];
   errorBanner: string | null;
@@ -408,7 +407,6 @@ export function CommitmentsWorkspace(props: Props) {
       currencies={props.currencies}
       baseCurrencyCode={props.baseCurrencyCode}
       categories={props.categories}
-      groups={props.groups}
       onCancel={() => {
         setCreating(false);
         setMobileInspectorOpen(false);
@@ -427,7 +425,6 @@ export function CommitmentsWorkspace(props: Props) {
         currencies={props.currencies}
         baseCurrencyCode={props.baseCurrencyCode}
         categories={props.categories}
-        groups={props.groups}
         onCancel={() => setEditing(false)}
         onSaved={() => {
           setEditing(false);
@@ -627,7 +624,7 @@ function CommitmentDetailInspector({
             </div>
             <h2 style={{ margin: "6px 0 2px", fontSize: 17 }}>{c.name}</h2>
             <div className="subtle">
-              {c.categoryName} · {c.groupName} · {c.frequency}
+              {c.categoryName} · {c.frequency}
             </div>
           </div>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onEdit}>
@@ -1008,7 +1005,6 @@ function CommitmentEditorForm({
   currencies,
   baseCurrencyCode,
   categories,
-  groups,
   onCancel,
   onSaved
 }: {
@@ -1016,7 +1012,6 @@ function CommitmentEditorForm({
   currencies: Currency[];
   baseCurrencyCode: string;
   categories: Array<{ id: number; name: string }>;
-  groups: Array<{ id: number; name: string }>;
   onCancel: () => void;
   onSaved: (id: number) => void;
 }) {
@@ -1027,7 +1022,6 @@ function CommitmentEditorForm({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>(existing?.paymentMode ?? "manual");
   const [budgetRole, setBudgetRole] = useState<BudgetRole>(existing?.budgetRole ?? "committed");
   const [categoryId, setCategoryId] = useState<number>(existing?.categoryId ?? categories[0]?.id ?? 0);
-  const [groupId, setGroupId] = useState<number>(existing?.groupId ?? groups[0]?.id ?? 0);
   const [currencyCode, setCurrencyCode] = useState<string>(existing?.currencyCode ?? baseCurrencyCode);
   const initialCurrency = currencies.find((c) => c.code === (existing?.currencyCode ?? baseCurrencyCode));
   const [amountRaw, setAmountRaw] = useState<string>(
@@ -1075,7 +1069,6 @@ function CommitmentEditorForm({
         paymentMode,
         budgetRole,
         categoryId,
-        groupId,
         currencyCode: amountRaw.trim() || budgetRole !== "not_budgeted" ? currencyCode : null,
         amountRaw: amountRaw.trim() === "" ? null : amountRaw.trim(),
         fxRateToBase: needsFx ? fxParsed : null,
@@ -1175,27 +1168,18 @@ function CommitmentEditorForm({
         </label>
       ) : null}
 
-      <div className="form-row">
-        <div className="field">
-          <label htmlFor="cm-cat">Category</label>
-          <select id="cm-cat" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
-            {categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="cm-group">Family</label>
-          <select id="cm-group" value={groupId} onChange={(e) => setGroupId(Number(e.target.value))}>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="field">
+        <label htmlFor="cm-cat">Category</label>
+        <select id="cm-cat" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+          {existing && !categories.some((cat) => cat.id === existing.categoryId) ? (
+            <option value={existing.categoryId}>{existing.categoryName}</option>
+          ) : null}
+          {categories.map((cat) => (
+            <option key={cat.id} value={cat.id}>
+              {cat.name}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="form-row">

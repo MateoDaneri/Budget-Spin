@@ -77,12 +77,14 @@ fixed codes in `?error=` and pages map them to fixed text
 (`src/actions/error-codes.ts`); the query value is never rendered.
 
 **Finance:** recurring income (incl. custom recurrences, e.g. aguinaldo) and
-recurring expenses (committed vs optional, custom recurrences); expense
-categories and families/groups; dashboard (income, committed/optional spend,
-net, category & family breakdown, six-month projection); plans with target
-date/amount/currency, sub-purchases/checklist, calculation detail; currency
-amounts display in source currency and cycle on click, FX stored per record with
-automatic lookup in forms.
+recurring expenses (committed vs optional, custom recurrences); unified income
+and expense categories (former expense families promoted into expense categories
+via expand-only migration `0009_merge_expense_groups_into_categories`, keeping
+the legacy `expense_groups` table and nullable `group_id` columns intact for
+rollback safety); dashboard (income, committed/optional spend, net, category
+breakdown, six-month projection); plans with target date/amount/currency,
+sub-purchases/checklist, calculation detail; currency amounts display in source
+currency and cycle on click, FX stored per record with automatic lookup in forms.
 
 ## UI layout & navigation
 Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending CI verification and deployment) to **Paradigm B — Master-Detail Split Workspace**.
@@ -105,7 +107,7 @@ Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending C
 | 2 | `/commitments` | Commitments | Unified Obligations (`Due`), Auto Subscriptions (`Auto`), and Category Budgets (`Budgets`) + Visa statements & Month Evidence Inspector | `/bills` → `/commitments?tab=due`, `/expenses` → `/commitments?tab=auto` |
 | 3 | `/transactions` | Activity | Bank & Receipts (Latest 200, search incl. `?q=`, filter pills, `sender_auth` badges, inline auto-save `CategoryPill`) + on-demand `Splitwise` tab (balances, pair reconciliation, `BalanceHistory`) | `/splitwise` → `/transactions?tab=splitwise` |
 | 4 | `/plans` | Plans | Savings goals & purchase checklists projected against `listBudgetedCommitments()` | — |
-| 5 | `/settings` | Settings | Tabbed workspace for `Balance`, `Income`, `Categories & Families`, and `Setup & Sync` | `/balance` → `/settings?tab=balance`, `/income` → `/settings?tab=income`, `/categories` → `/settings?tab=categories`, `/setup` → `/settings?tab=setup` |
+| 5 | `/settings` | Settings | Tabbed workspace for `Balance`, `Income`, `Categories`, and `Setup & Sync` | `/balance` → `/settings?tab=balance`, `/income` → `/settings?tab=income`, `/categories` → `/settings?tab=categories`, `/setup` → `/settings?tab=setup` |
 
 - **Zero-dependency UI kit (`app/components/ui/`) & stylesheet (`app/globals.css`):**
   - `Icons.tsx`: 24×24 stroke SVG icons (replaces removed `NavIcon.tsx`).

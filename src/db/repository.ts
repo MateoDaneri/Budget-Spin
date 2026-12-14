@@ -34,14 +34,6 @@ export type Category = {
   createdAt: string;
 };
 
-export type ExpenseGroup = {
-  id: number;
-  userId: string;
-  name: string;
-  isActive: boolean;
-  createdAt: string;
-};
-
 export type IncomeItem = {
   id: number;
   userId: string;
@@ -67,8 +59,6 @@ export type RecurringExpense = {
   userId: string;
   categoryId: number;
   categoryName: string;
-  groupId: number;
-  groupName: string;
   description: string;
   currencyCode: string;
   amountMinor: number;
@@ -151,8 +141,7 @@ export type Transaction = {
  *    and is recorded with its checksum in schema_migrations.
  * 2. Convergence steps below: idempotent data fixes that run on every call
  *    because their input can appear at any time (a legacy user row, a purchase
- *    without category, a recurring expense without group). They change nothing
- *    when there is nothing to fix.
+ *    without category). They change nothing when there is nothing to fix.
  */
 export function migrate() {
   const db = getDb();
@@ -161,7 +150,6 @@ export function migrate() {
   migrateLegacyLocalUser();
   assignInitialCategorySortOrder();
   seedDefaults();
-  assignDefaultExpenseGroup();
   const uncategorized = db.prepare("SELECT id, description FROM transactions WHERE user_id=? AND kind='purchase' AND category_id IS NULL").all(LOCAL_USER_ID) as Array<{ id: number; description: string }>;
   const updateCategory = db.prepare("UPDATE transactions SET category_id=? WHERE id=? AND user_id=? AND category_id IS NULL");
   for (const row of uncategorized) updateCategory.run(automaticImportCategory(row.description), row.id, LOCAL_USER_ID);
@@ -244,23 +232,6 @@ function assignInitialCategorySortOrder() {
   });
 }
 
-function assignDefaultExpenseGroup() {
-  const db = getDb();
-  const defaultGroupId = getDefaultExpenseGroupId();
-
-  db.prepare(`
-    UPDATE recurring_expenses
-    SET group_id = ?
-    WHERE user_id = ? AND group_id IS NULL
-  `).run(defaultGroupId, LOCAL_USER_ID);
-
-  db.prepare(`
-    UPDATE commitments
-    SET group_id = ?
-    WHERE user_id = ? AND group_id IS NULL
-  `).run(defaultGroupId, LOCAL_USER_ID);
-}
-
 function nowIso() {
   return new Date().toISOString();
 }
@@ -313,17 +284,6 @@ function seedDefaults() {
       stmt.run(LOCAL_USER_ID, name, "expense", sortOrder, now);
       sortOrder += 1;
     }
-  }
-
-  const groupCount = db
-    .prepare("SELECT COUNT(*) AS count FROM expense_groups WHERE user_id = ?")
-    .get(LOCAL_USER_ID) as { count: number };
-
-  if (groupCount.count === 0) {
-    db.prepare(`
-      INSERT INTO expense_groups (user_id, name, is_active, created_at)
-      VALUES (?, ?, 1, ?)
-    `).run(LOCAL_USER_ID, "General", now);
   }
 }
 
@@ -509,107 +469,6 @@ export function reorderExpenseCategories(categoryIds: number[]) {
   });
 }
 
-export function listExpenseGroups(activeOnly = true): ExpenseGroup[] {
-  migrate();
-  const clauses = ["user_id = ?"];
-  const params: Array<string | number> = [LOCAL_USER_ID];
-
-  if (activeOnly) {
-    clauses.push("is_active = 1");
-  }
-
-  const rows = getDb()
-    .prepare(`
-      SELECT id, user_id, name, is_active, created_at
-      FROM expense_groups
-      WHERE ${clauses.join(" AND ")}
-      ORDER BY is_active DESC, name
-    `)
-    .all(...params) as Array<{
-    id: number;
-    user_id: string;
-    name: string;
-    is_active: number;
-    created_at: string;
-  }>;
-
-  return rows.map((row) => ({
-    id: row.id,
-    userId: row.user_id,
-    name: row.name,
-    isActive: row.is_active === 1,
-    createdAt: row.created_at
-  }));
-}
-
-export function upsertExpenseGroup(input: { id?: number; name: string; isActive?: boolean }) {
-  migrate();
-  const db = getDb();
-
-  if (input.id) {
-    db.prepare(`
-      UPDATE expense_groups
-      SET name = ?, is_active = ?
-      WHERE id = ? AND user_id = ?
-    `).run(input.name, input.isActive === false ? 0 : 1, input.id, LOCAL_USER_ID);
-    return;
-  }
-
-  db.prepare(`
-    INSERT INTO expense_groups (user_id, name, is_active, created_at)
-    VALUES (?, ?, 1, ?)
-  `).run(LOCAL_USER_ID, input.name, nowIso());
-}
-
-/** Thrown when trying to deactivate the default ("General") expense family. */
-export class DefaultExpenseGroupError extends Error {
-  constructor() {
-    super("The General expense family cannot be deactivated.");
-    this.name = "DefaultExpenseGroupError";
-  }
-}
-
-export function deactivateExpenseGroup(id: number) {
-  migrate();
-  const defaultGroupId = getDefaultExpenseGroupId();
-
-  if (id === defaultGroupId) {
-    throw new DefaultExpenseGroupError();
-  }
-
-  const db = getDb();
-  db.prepare("UPDATE recurring_expenses SET group_id = ? WHERE group_id = ? AND user_id = ?").run(
-    defaultGroupId,
-    id,
-    LOCAL_USER_ID
-  );
-  db.prepare("UPDATE commitments SET group_id = ? WHERE group_id = ? AND user_id = ?").run(
-    defaultGroupId,
-    id,
-    LOCAL_USER_ID
-  );
-  db.prepare("UPDATE expense_groups SET is_active = 0 WHERE id = ? AND user_id = ?").run(id, LOCAL_USER_ID);
-}
-
-export function getDefaultExpenseGroupId() {
-  const db = getDb();
-  let row = db
-    .prepare("SELECT id FROM expense_groups WHERE user_id = ? AND name = ? ORDER BY id LIMIT 1")
-    .get(LOCAL_USER_ID, "General") as { id: number } | undefined;
-
-  if (!row) {
-    db.prepare(`
-      INSERT INTO expense_groups (user_id, name, is_active, created_at)
-      VALUES (?, ?, 1, ?)
-    `).run(LOCAL_USER_ID, "General", nowIso());
-    row = db
-      .prepare("SELECT id FROM expense_groups WHERE user_id = ? AND name = ? ORDER BY id LIMIT 1")
-      .get(LOCAL_USER_ID, "General") as { id: number };
-  }
-
-  return row.id;
-}
-
 export function listIncomeItems(): IncomeItem[] {
   migrate();
   const rows = getDb()
@@ -755,7 +614,6 @@ export function listRecurringExpenses(): RecurringExpense[] {
   const rows = getDb()
     .prepare(`
       SELECT e.id, e.user_id, e.category_id, c.name AS category_name,
-        COALESCE(g.id, ?) AS group_id, COALESCE(g.name, 'General') AS group_name,
         e.description,
         e.currency_code, e.amount_minor, e.fx_rate_to_base, e.frequency,
         e.custom_interval, e.custom_unit, e.custom_anchor, e.custom_day_of_month,
@@ -763,17 +621,14 @@ export function listRecurringExpenses(): RecurringExpense[] {
         e.start_date, e.end_date, e.is_active, e.match_key
       FROM recurring_expenses e
       JOIN categories c ON c.id = e.category_id
-      LEFT JOIN expense_groups g ON g.id = e.group_id
       WHERE e.user_id = ? AND e.is_active = 1
       ORDER BY e.description
     `)
-    .all(getDefaultExpenseGroupId(), LOCAL_USER_ID) as Array<{
+    .all(LOCAL_USER_ID) as Array<{
     id: number;
     user_id: string;
     category_id: number;
     category_name: string;
-    group_id: number;
-    group_name: string;
     description: string;
     currency_code: string;
     amount_minor: number;
@@ -796,8 +651,6 @@ export function listRecurringExpenses(): RecurringExpense[] {
     userId: row.user_id,
     categoryId: row.category_id,
     categoryName: row.category_name,
-    groupId: row.group_id,
-    groupName: row.group_name,
     description: row.description,
     currencyCode: row.currency_code,
     amountMinor: row.amount_minor,
@@ -819,7 +672,6 @@ export function listRecurringExpenses(): RecurringExpense[] {
 export function upsertRecurringExpense(input: {
   id?: number;
   categoryId: number;
-  groupId?: number | null;
   description: string;
   currencyCode: string;
   amountMinor: number;
@@ -841,14 +693,13 @@ export function upsertRecurringExpense(input: {
   if (input.id) {
     db.prepare(`
       UPDATE recurring_expenses
-      SET category_id = ?, group_id = ?, description = ?, currency_code = ?, amount_minor = ?,
+      SET category_id = ?, description = ?, currency_code = ?, amount_minor = ?,
         fx_rate_to_base = ?, frequency = ?, custom_interval = ?, custom_unit = ?,
         custom_anchor = ?, custom_day_of_month = ?, custom_day_of_week = ?,
         is_optional = ?, start_date = ?, end_date = ?, updated_at = ?
       WHERE id = ? AND user_id = ?
     `).run(
       input.categoryId,
-      input.groupId ?? getDefaultExpenseGroupId(),
       input.description,
       input.currencyCode,
       input.amountMinor,
@@ -871,16 +722,15 @@ export function upsertRecurringExpense(input: {
 
   db.prepare(`
     INSERT INTO recurring_expenses (
-      user_id, category_id, group_id, description, currency_code, amount_minor,
+      user_id, category_id, description, currency_code, amount_minor,
       fx_rate_to_base, frequency, custom_interval, custom_unit, custom_anchor,
       custom_day_of_month, custom_day_of_week, is_optional, start_date, end_date,
       is_active, created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `).run(
     LOCAL_USER_ID,
     input.categoryId,
-    input.groupId ?? getDefaultExpenseGroupId(),
     input.description,
     input.currencyCode,
     input.amountMinor,
@@ -1516,10 +1366,10 @@ export function createRecurringExpenseFromTransaction(input: { transactionId: nu
   const now = nowIso();
   const result = db.prepare(`
     INSERT INTO recurring_expenses (
-      user_id, category_id, group_id, description, currency_code, amount_minor, fx_rate_to_base, frequency,
+      user_id, category_id, description, currency_code, amount_minor, fx_rate_to_base, frequency,
       is_optional, start_date, end_date, is_active, created_at, updated_at, match_key
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'monthly', 0, ?, NULL, 1, ?, ?, ?)
-  `).run(LOCAL_USER_ID, input.categoryId, getDefaultExpenseGroupId(), input.description, row.currency_code, row.amount_minor, fxRateToBase, row.txn_date.slice(0, 10), now, now, matchKey);
+    ) VALUES (?, ?, ?, ?, ?, ?, 'monthly', 0, ?, NULL, 1, ?, ?, ?)
+  `).run(LOCAL_USER_ID, input.categoryId, input.description, row.currency_code, row.amount_minor, fxRateToBase, row.txn_date.slice(0, 10), now, now, matchKey);
   return Number(result.lastInsertRowid);
 }
 

@@ -21,10 +21,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/src/db/repository", () => ({
   CurrencyPrecisionChangeError: class CurrencyPrecisionChangeError extends Error {},
-  DefaultExpenseGroupError: class DefaultExpenseGroupError extends Error {},
   UnknownCurrencyError: class UnknownCurrencyError extends Error {},
   deactivateCategory: vi.fn(),
-  deactivateExpenseGroup: vi.fn(),
   deleteFinancialPlan: vi.fn(),
   deleteIncomeItem: vi.fn(),
   deletePlanItem: vi.fn(),
@@ -36,7 +34,6 @@ vi.mock("@/src/db/repository", () => ({
   setBaseCurrency: vi.fn(),
   setPlanItemDone: vi.fn(),
   upsertCategory: vi.fn(),
-  upsertExpenseGroup: vi.fn(),
   upsertFinancialPlan: vi.fn(),
   upsertIncomeItem: vi.fn(),
   upsertPlanItem: vi.fn(),
@@ -113,7 +110,6 @@ function expenseForm(overrides: Record<string, string> = {}) {
     currencyCode: "USD",
     frequency: "monthly",
     categoryId: "1",
-    groupId: "1",
     description: "Rent",
     amount: "100",
     startDate: "2026-01-01",
@@ -213,9 +209,9 @@ describe("login actions redirect with codes", () => {
 describe("form actions require a session (defense in depth behind the proxy)", () => {
   it("covers every exported action in src/actions/forms.ts", () => {
     expect(Object.keys(forms).sort()).toEqual([
-      "deactivateCategoryAction", "deactivateExpenseGroupAction", "deleteExpenseAction", "deleteIncomeAction",
+      "deactivateCategoryAction", "deleteExpenseAction", "deleteIncomeAction",
       "deletePlanAction", "deletePlanItemAction", "reorderExpenseCategoriesAction", "saveCategoryAction",
-      "saveCurrencySettingsAction", "saveExpenseAction", "saveExpenseGroupAction", "saveIncomeAction",
+      "saveCurrencySettingsAction", "saveExpenseAction", "saveIncomeAction",
       "savePlanAction", "savePlanItemAction", "togglePlanItemAction"
     ]);
   });
@@ -226,7 +222,7 @@ describe("form actions require a session (defense in depth behind the proxy)", (
     vi.mocked(getBaseCurrency).mockReturnValue(USD);
     const valid = form({
       id: "1", planId: "1", name: "Food", type: "expense", currencyCode: "USD", frequency: "monthly", categoryId: "1",
-      groupId: "1", description: "Rent", amount: "100", startDate: "2026-01-01", targetDate: "2026-12-31",
+      description: "Rent", amount: "100", startDate: "2026-01-01", targetDate: "2026-12-31",
       targetAmount: "100", newCode: "GBP", newName: "Pound", newSymbol: "£", newMinorUnit: "2", baseCurrency: "USD"
     });
     for (const [name, action] of Object.entries(forms)) {

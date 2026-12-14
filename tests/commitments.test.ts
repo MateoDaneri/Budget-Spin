@@ -160,7 +160,7 @@ describe("migration 0007_commitments_model backfill", () => {
     insertRe.run(catId, "A".repeat(150), "UYU", 42000, null, 0, ts, ts, "payment:net:with:colon:UYU:42000");
     insertRe.run(catId, "Groceries Budget", "UYU", 800000, null, 1, ts, ts, null);
 
-    // Upgrade via migrate() (runs 0007 + migrateLegacyLocalUser + assignDefaultExpenseGroup).
+    // Upgrade via migrate() (runs 0007..0009 + migrateLegacyLocalUser).
     migrate();
 
     expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });

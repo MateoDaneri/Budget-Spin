@@ -9,16 +9,14 @@ import {
   addBalanceAdjustmentInlineAction,
   clearOpeningBalanceInlineAction,
   deactivateCategoryInlineAction,
-  deactivateExpenseGroupInlineAction,
   deleteBalanceAdjustmentInlineAction,
   deleteIncomeInlineAction,
   saveCategoryInlineAction,
   saveCurrencySettingsInlineAction,
-  saveExpenseGroupInlineAction,
   saveIncomeInlineAction,
   saveOpeningBalanceInlineAction
 } from "@/src/actions/settings";
-import type { Category, Currency, ExpenseGroup, Frequency, IncomeItem } from "@/src/db/repository";
+import type { Category, Currency, Frequency, IncomeItem } from "@/src/db/repository";
 import type { BalanceAdjustment, OpeningBalance } from "@/src/finance/cash-position";
 import { formatMoney } from "@/src/finance/money";
 
@@ -32,7 +30,6 @@ type Props = {
   adjustments: BalanceAdjustment[];
   incomes: IncomeItem[];
   categories: Category[];
-  groups: ExpenseGroup[];
   syncSummary: Array<{ label: string; status: string; detail: string }>;
   today: string;
   errorBanner: string | null;
@@ -65,10 +62,9 @@ export function SettingsWorkspace(props: Props) {
   const [incFreq, setIncFreq] = useState<Frequency>("monthly");
   const [incStart, setIncStart] = useState(props.today);
 
-  // Category & family form state
+  // Category form state
   const [catName, setCatName] = useState("");
   const [catType, setCatType] = useState<"expense" | "income">("expense");
-  const [groupName, setGroupName] = useState("");
 
   // Currency settings form state
   const [baseCur, setBaseCur] = useState(props.baseCurrencyCode);
@@ -122,7 +118,7 @@ export function SettingsWorkspace(props: Props) {
           [
             ["balance", "Balance"],
             ["income", "Income"],
-            ["categories", "Categories & Families"],
+            ["categories", "Categories"],
             ["setup", "Setup & Sync"]
           ] as const
         ).map(([key, label]) => (
@@ -262,66 +258,33 @@ export function SettingsWorkspace(props: Props) {
           )}
         </section>
       ) : tab === "categories" ? (
-        <>
-          <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">Categories</h2>
-            </div>
-            <div className="list-group">
-              {props.categories
-                .filter((c) => c.isActive)
-                .map((cat) => (
-                  <div key={cat.id} className="list-row" style={{ cursor: "default" }}>
-                    <div className="list-row-main">
-                      <div className="list-row-title">{cat.name}</div>
-                      <div className="list-row-meta">{cat.type}</div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-quiet-danger btn-sm"
-                      disabled={isPending}
-                      onClick={() =>
-                        runAction(() => deactivateCategoryInlineAction(cat.id), `Deactivated ${cat.name}`)
-                      }
-                    >
-                      Deactivate
-                    </button>
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">Categories</h2>
+          </div>
+          <div className="list-group">
+            {props.categories
+              .filter((c) => c.isActive)
+              .map((cat) => (
+                <div key={cat.id} className="list-row" style={{ cursor: "default" }}>
+                  <div className="list-row-main">
+                    <div className="list-row-title">{cat.name}</div>
+                    <div className="list-row-meta">{cat.type}</div>
                   </div>
-                ))}
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">Expense families</h2>
-            </div>
-            <div className="list-group">
-              {props.groups
-                .filter((g) => g.isActive)
-                .map((group) => (
-                  <div key={group.id} className="list-row" style={{ cursor: "default" }}>
-                    <div className="list-row-main">
-                      <div className="list-row-title">{group.name}</div>
-                    </div>
-                    {group.name !== "General" ? (
-                      <button
-                        type="button"
-                        className="btn btn-quiet-danger btn-sm"
-                        disabled={isPending}
-                        onClick={() =>
-                          runAction(() => deactivateExpenseGroupInlineAction(group.id), `Deactivated ${group.name}`)
-                        }
-                      >
-                        Deactivate
-                      </button>
-                    ) : (
-                      <span className="badge badge-neutral">Default</span>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </section>
-        </>
+                  <button
+                    type="button"
+                    className="btn btn-quiet-danger btn-sm"
+                    disabled={isPending}
+                    onClick={() =>
+                      runAction(() => deactivateCategoryInlineAction(cat.id), `Deactivated ${cat.name}`)
+                    }
+                  >
+                    Deactivate
+                  </button>
+                </div>
+              ))}
+          </div>
+        </section>
       ) : (
         <>
           <section className="card">
@@ -550,56 +513,33 @@ export function SettingsWorkspace(props: Props) {
         </button>
       </form>
     ) : tab === "categories" ? (
-      <>
-        <form
-          className="insp-section form-stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            runAction(
-              () => saveCategoryInlineAction({ name: catName, type: catType }),
-              "Category added",
-              () => setCatName("")
-            );
-          }}
-        >
-          <div className="section-label">Add Category</div>
-          <div className="field">
-            <label>Name</label>
-            <input value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="Travel, Education…" required />
-          </div>
-          <div className="field">
-            <label>Type</label>
-            <select value={catType} onChange={(e) => setCatType(e.target.value as "expense" | "income")}>
-              <option value="expense">Expense</option>
-              <option value="income">Income</option>
-            </select>
-          </div>
-          <button type="submit" className="btn btn-primary btn-sm" disabled={isPending}>
-            Add category
-          </button>
-        </form>
-
-        <form
-          className="insp-section form-stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            runAction(
-              () => saveExpenseGroupInlineAction({ name: groupName }),
-              "Expense family added",
-              () => setGroupName("")
-            );
-          }}
-        >
-          <div className="section-label">Add Expense Family</div>
-          <div className="field">
-            <label>Family name</label>
-            <input value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="Home, Car, Kids…" required />
-          </div>
-          <button type="submit" className="btn btn-secondary btn-sm" disabled={isPending}>
-            Add family
-          </button>
-        </form>
-      </>
+      <form
+        className="form-stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          runAction(
+            () => saveCategoryInlineAction({ name: catName, type: catType }),
+            "Category added",
+            () => setCatName("")
+          );
+        }}
+      >
+        <div className="section-label">Add Category</div>
+        <div className="field">
+          <label>Name</label>
+          <input value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="Travel, Education…" required />
+        </div>
+        <div className="field">
+          <label>Type</label>
+          <select value={catType} onChange={(e) => setCatType(e.target.value as "expense" | "income")}>
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+        </div>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={isPending}>
+          Add category
+        </button>
+      </form>
     ) : (
       <form
         className="form-stack"

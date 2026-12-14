@@ -21,7 +21,6 @@ import {
   listCategories,
   listContacts,
   listCurrencies,
-  listExpenseGroups,
   listTransactions
 } from "@/src/db/repository";
 import { calculateActualMonth } from "@/src/finance/actual-spending";
@@ -67,7 +66,6 @@ export default async function CommitmentsPage({ searchParams }: Props) {
   const currencies = listCurrencies();
   const baseCurrency = getBaseCurrency();
   const categories = listCategories("expense", true).map((c) => ({ id: c.id, name: c.name }));
-  const groups = listExpenseGroups(true).map((g) => ({ id: g.id, name: g.name }));
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
   const shared = listSplitwiseImports(Number.MAX_SAFE_INTEGER).expenses;
   const exclusions = listPairExclusions();
@@ -173,7 +171,6 @@ export default async function CommitmentsPage({ searchParams }: Props) {
       currencies={currencies}
       baseCurrencyCode={baseCurrency.code}
       categories={categories}
-      groups={groups}
       visaStatements={visaStatements}
       cardPaidOn={cardPaidOn}
       errorBanner={errorBanner}

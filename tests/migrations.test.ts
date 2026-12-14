@@ -283,7 +283,6 @@ describe("versioned SQLite migrations", () => {
     expect(listIncomeItems().some((item) => item.description === "Legacy Paycheck" && item.amountMinor === 5000000)).toBe(true);
     const rent = listRecurringExpenses().find((item) => item.description === "Legacy Rent");
     expect(rent).toBeDefined();
-    expect(rent?.groupId).not.toBeNull();
 
     // recurring_expenses was rebuilt with custom recurrence support and match_key.
     const recurringSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_expenses'").get() as {
@@ -410,6 +409,154 @@ describe("versioned SQLite migrations", () => {
     const listed = Object.fromEntries(listTransactions().map((row) => [row.id, row.status]));
     expect(listed[pendingId]).toBe("confirmed");
     expect(listed[discardedId]).toBe("discarded");
+  });
+
+  it("merges active expense families into expense categories in 0009 with collision, Unicode, sort_order, and idempotency guarantees", () => {
+    migrate();
+    const db = getDb();
+    const ts = "2026-11-20T10:00:00.000Z";
+
+    // Prepare a state just before 0009:
+    // - Add an active "Other" category at sort_order 9999
+    // - Add an inactive expense category "Travel" (plus a newer duplicate inactive "TRAVEL" to confirm oldest id wins)
+    // - Add an active income category "Bonus" (must NOT block expense family "Bonus")
+    // - Add an active expense category "Educación" (must block Unicode/case collision "EDUCACIÓN" and NFD "Educacio\u0301n")
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0009_merge_expense_groups_into_categories'").run();
+    const insertCat = db.prepare(
+      "INSERT INTO categories (user_id, name, type, is_active, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    );
+    insertCat.run(LOCAL_USER_ID, "Other", "expense", 1, 9999, ts);
+    const oldestTravelId = Number(insertCat.run(LOCAL_USER_ID, "Travel", "expense", 0, 20, ts).lastInsertRowid);
+    const newerTravelId = Number(insertCat.run(LOCAL_USER_ID, "TRAVEL", "expense", 0, 21, ts).lastInsertRowid);
+    insertCat.run(LOCAL_USER_ID, "Bonus", "income", 1, 5, ts);
+    insertCat.run(LOCAL_USER_ID, "Educación", "expense", 1, 22, ts);
+
+    // Seed expense_groups covering every rule:
+    const insertGroup = db.prepare(
+      "INSERT INTO expense_groups (user_id, name, is_active, created_at) VALUES (?, ?, ?, ?)"
+    );
+    insertGroup.run(LOCAL_USER_ID, "General", 1, ts); // skip default
+    insertGroup.run(LOCAL_USER_ID, "  gEnErAl  ", 1, ts); // skip case-insensitive/padded default
+    insertGroup.run(LOCAL_USER_ID, "   ", 1, ts); // skip blank
+    insertGroup.run(LOCAL_USER_ID, "Inactive Family", 0, ts); // skip inactive
+    insertGroup.run(LOCAL_USER_ID, "Car", 1, ts); // promote
+    insertGroup.run(LOCAL_USER_ID, "  car  ", 1, ts); // collapse internal duplicate
+    insertGroup.run(LOCAL_USER_ID, "  Kids  ", 1, ts); // promote trimmed
+    insertGroup.run(LOCAL_USER_ID, "EDUCACIÓN", 1, ts); // skip Unicode case collision with active
+    insertGroup.run(LOCAL_USER_ID, "Educacio\u0301n", 1, ts); // skip NFD/NFC collision with active
+    insertGroup.run(LOCAL_USER_ID, "  travel ", 1, ts); // reactivate oldest inactive Travel
+    insertGroup.run(LOCAL_USER_ID, "Bonus", 1, ts); // promote as expense despite existing income category
+
+    // Also verify per-user scoping with a second user who has no "Other" category yet:
+    db.prepare("INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)").run(
+      "other-user",
+      "other@budgetspin.local",
+      "Other User",
+      ts
+    );
+    insertGroup.run("other-user", "Other", 1, ts); // literal "Other" -> sort_order 9999
+    insertGroup.run("other-user", "Pets", 1, ts); // promoted -> sort_order 0 (before Other)
+
+    migrate();
+
+    const expenseCats = listCategories("expense", false);
+    const activeExpenseNames = expenseCats.filter((c) => c.isActive).map((c) => c.name);
+
+    expect(activeExpenseNames).toContain("Car");
+    expect(activeExpenseNames).toContain("Kids");
+    expect(activeExpenseNames).toContain("Bonus");
+    expect(activeExpenseNames).toContain("Travel");
+    expect(activeExpenseNames).not.toContain("General");
+    expect(activeExpenseNames).not.toContain("Inactive Family");
+
+    // Internal duplicate "  car  " did not create a second Car category.
+    expect(expenseCats.filter((c) => c.name.trim().toLowerCase() === "car")).toHaveLength(1);
+    // Unicode collisions did not create duplicate Educación categories.
+    expect(expenseCats.filter((c) => c.name.normalize("NFC").toLowerCase() === "educación")).toHaveLength(1);
+    // Oldest inactive "Travel" was reactivated in place; newer inactive stayed inactive; no 3rd row inserted.
+    const travelRows = expenseCats.filter((c) => c.name.toLowerCase() === "travel");
+    expect(travelRows).toHaveLength(2);
+    expect(travelRows.find((c) => c.id === oldestTravelId)?.isActive).toBe(true);
+    expect(travelRows.find((c) => c.id === newerTravelId)?.isActive).toBe(false);
+
+    // Promoted categories stay strictly before "Other" (sort_order < 9999).
+    const otherCat = expenseCats.find((c) => c.name === "Other")!;
+    const carCat = expenseCats.find((c) => c.name === "Car")!;
+    const kidsCat = expenseCats.find((c) => c.name === "Kids")!;
+    const bonusCat = expenseCats.find((c) => c.name === "Bonus")!;
+    expect(otherCat.sortOrder).toBe(9999);
+    expect(carCat.sortOrder).toBeLessThan(9999);
+    expect(kidsCat.sortOrder).toBeLessThan(9999);
+    expect(bonusCat.sortOrder).toBeLessThan(9999);
+    expect(carCat.sortOrder).toBeLessThan(kidsCat.sortOrder);
+    expect(kidsCat.sortOrder).toBeLessThan(bonusCat.sortOrder);
+
+    // Second user's rows were scoped to "other-user" with literal "Other" at 9999 and "Pets" before it.
+    const otherUserCats = db
+      .prepare("SELECT name, type, is_active, sort_order FROM categories WHERE user_id = ? ORDER BY sort_order, name")
+      .all("other-user") as Array<{ name: string; type: string; is_active: number; sort_order: number }>;
+    expect(otherUserCats).toEqual([
+      { name: "Pets", type: "expense", is_active: 1, sort_order: 0 },
+      { name: "Other", type: "expense", is_active: 1, sort_order: 9999 }
+    ]);
+
+    // Idempotency: deleting the 0009 marker and re-running migrate() changes nothing and preserves DB integrity.
+    const snapshotBefore = db
+      .prepare("SELECT id, user_id, name, type, is_active, sort_order FROM categories ORDER BY id")
+      .all();
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0009_merge_expense_groups_into_categories'").run();
+    migrate();
+    const snapshotAfter = db
+      .prepare("SELECT id, user_id, name, type, is_active, sort_order FROM categories ORDER BY id")
+      .all();
+    expect(snapshotAfter).toEqual(snapshotBefore);
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  it("preserves legacy sort_order = 0 in 0009 for pre-sort_order DBs and scopes to legacy local-user", () => {
+    const db = getDb();
+    const ts = "2026-11-14T12:00:00.000Z";
+
+    // Run migrations 0001..0008 only, simulating a DB from before sort_order was populated on legacy 'local-user'.
+    runMigrations(db, MIGRATIONS.slice(0, 8));
+    db.prepare("INSERT INTO users (id, email, display_name, created_at) VALUES (?, ?, ?, ?)").run(
+      "local-user",
+      "legacy@budgetspin.local",
+      "Legacy User",
+      ts
+    );
+    db.prepare("INSERT INTO categories (user_id, name, type, is_active, sort_order, created_at) VALUES (?, ?, ?, 1, 0, ?)").run(
+      "local-user",
+      "Housing",
+      "expense",
+      "2026-01-01T00:00:00.000Z"
+    );
+    db.prepare("INSERT INTO expense_groups (user_id, name, is_active, created_at) VALUES (?, ?, 1, ?)").run(
+      "local-user",
+      "Auto",
+      "2026-02-01T00:00:00.000Z"
+    );
+
+    // Run 0009 directly first: promoted "Auto" must keep sort_order = 0 because all existing rows have sort_order = 0.
+    runMigrations(db, MIGRATIONS);
+    const beforeAssign = db
+      .prepare("SELECT name, sort_order FROM categories WHERE user_id = 'local-user' ORDER BY id")
+      .all() as Array<{ name: string; sort_order: number }>;
+    expect(beforeAssign).toEqual([
+      { name: "Housing", sort_order: 0 },
+      { name: "Auto", sort_order: 0 }
+    ]);
+
+    // Now run full migrate(): migrateLegacyLocalUser moves them to LOCAL_USER_ID and assignInitialCategorySortOrder assigns 0, 1.
+    migrate();
+    const afterMigrate = listCategories("expense", false).map((c) => ({ name: c.name, sortOrder: c.sortOrder }));
+    expect(afterMigrate).toEqual([
+      { name: "Housing", sortOrder: 0 },
+      { name: "Auto", sortOrder: 1 }
+    ]);
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
   it("fails closed with MigrationChecksumError when a recorded checksum drifts", () => {

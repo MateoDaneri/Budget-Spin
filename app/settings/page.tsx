@@ -8,7 +8,6 @@ import {
   listBalanceAdjustments,
   listCategories,
   listCurrencies,
-  listExpenseGroups,
   listIncomeItems,
   listOpeningBalances
 } from "@/src/db/repository";
@@ -46,7 +45,6 @@ export default async function SettingsPage({ searchParams }: Props) {
       adjustments={listBalanceAdjustments()}
       incomes={listIncomeItems()}
       categories={listCategories(undefined, false)}
-      groups={listExpenseGroups(false)}
       today={dateOnly(new Date())}
       errorBanner={errorBanner}
       syncSummary={[

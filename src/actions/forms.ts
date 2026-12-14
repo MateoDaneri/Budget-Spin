@@ -4,10 +4,8 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
   CurrencyPrecisionChangeError,
-  DefaultExpenseGroupError,
   UnknownCurrencyError,
   deactivateCategory,
-  deactivateExpenseGroup,
   deleteFinancialPlan,
   deleteIncomeItem,
   deletePlanItem,
@@ -19,7 +17,6 @@ import {
   setBaseCurrency,
   setPlanItemDone,
   upsertCategory,
-  upsertExpenseGroup,
   upsertFinancialPlan,
   upsertIncomeItem,
   upsertPlanItem,
@@ -63,40 +60,6 @@ export async function deactivateCategoryAction(formData: FormData) {
   }
 
   redirect("/categories");
-}
-
-export async function saveExpenseGroupAction(formData: FormData) {
-  if (!(await getCurrentSession())) redirect("/login");
-
-  try {
-    upsertExpenseGroup({
-      id: optionalNumber(formData.get("id")),
-      name: requiredString(formData.get("name"), "Family name")
-    });
-    revalidatePath("/");
-    revalidatePath("/expenses");
-  } catch (error) {
-    redirectWithError("/expenses", error);
-  }
-
-  redirect("/expenses");
-}
-
-export async function deactivateExpenseGroupAction(formData: FormData) {
-  if (!(await getCurrentSession())) redirect("/login");
-
-  try {
-    deactivateExpenseGroup(requiredNumber(formData.get("id"), "Family id"));
-    revalidatePath("/");
-    revalidatePath("/expenses");
-  } catch (error) {
-    redirectWithError(
-      "/expenses",
-      error instanceof DefaultExpenseGroupError ? new FormError("general-family-locked") : error
-    );
-  }
-
-  redirect("/expenses");
 }
 
 export async function saveIncomeAction(formData: FormData) {
@@ -174,7 +137,6 @@ export async function saveExpenseAction(formData: FormData) {
     upsertRecurringExpense({
       id: optionalNumber(formData.get("id")),
       categoryId: requiredNumber(formData.get("categoryId"), "Category"),
-      groupId: requiredNumber(formData.get("groupId"), "Family"),
       description: requiredString(formData.get("description"), "Description"),
       currencyCode,
       amountMinor: parseAmount(formData.get("amount"), "Amount", currency.minorUnit),

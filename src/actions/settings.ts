@@ -5,12 +5,10 @@ import { FormError, formErrorCode, type ActionResult } from "@/src/actions/error
 import { getCurrentSession } from "@/src/auth/session";
 import {
   CurrencyPrecisionChangeError,
-  DefaultExpenseGroupError,
   UnknownCurrencyError,
   addBalanceAdjustment,
   clearOpeningBalance,
   deactivateCategory,
-  deactivateExpenseGroup,
   deleteBalanceAdjustment,
   deleteFinancialPlan,
   deleteIncomeItem,
@@ -23,7 +21,6 @@ import {
   setOpeningBalance,
   setPlanItemDone,
   upsertCategory,
-  upsertExpenseGroup,
   upsertFinancialPlan,
   upsertIncomeItem,
   upsertPlanItem,
@@ -232,7 +229,7 @@ export async function deleteIncomeInlineAction(id: number): Promise<ActionResult
   }
 }
 
-// ---------- Categories & Families ----------
+// ---------- Categories ----------
 
 export async function saveCategoryInlineAction(input: {
   id?: number;
@@ -261,34 +258,6 @@ export async function deactivateCategoryInlineAction(id: number): Promise<Action
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: formErrorCode(error) };
-  }
-}
-
-export async function saveExpenseGroupInlineAction(input: { id?: number; name: string }): Promise<ActionResult> {
-  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
-  try {
-    const name = input.name.trim();
-    if (!name) throw new FormError("missing-field", "Family name");
-    upsertExpenseGroup({ id: input.id, name });
-    revalidateWorkspace();
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, errorCode: formErrorCode(error) };
-  }
-}
-
-export async function deactivateExpenseGroupInlineAction(id: number): Promise<ActionResult> {
-  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
-  if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, errorCode: "invalid-number" };
-  try {
-    deactivateExpenseGroup(id);
-    revalidateWorkspace();
-    return { ok: true };
-  } catch (error) {
-    return {
-      ok: false,
-      errorCode: error instanceof DefaultExpenseGroupError ? "general-family-locked" : formErrorCode(error)
-    };
   }
 }
 

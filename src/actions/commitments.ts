@@ -57,7 +57,6 @@ export type SaveCommitmentActionInput = {
   paymentMode: PaymentMode;
   budgetRole: BudgetRole;
   categoryId: number;
-  groupId?: number | null;
   currencyCode: string | null;
   amountMinor?: number | null;
   amountRaw?: string | null;
@@ -98,7 +97,6 @@ export async function saveCommitmentAction(
       paymentMode: input.paymentMode,
       budgetRole: input.budgetRole,
       categoryId: input.categoryId,
-      groupId: input.groupId ?? null,
       currencyCode,
       amountMinor,
       fxRateToBase: input.fxRateToBase ?? null,
@@ -294,7 +292,6 @@ export async function createCommitmentFromTransactionAction(input: {
   paymentMode: PaymentMode;
   budgetRole: BudgetRole;
   categoryId: number;
-  groupId?: number | null;
   dueDay?: number | null;
   fxRateToBase?: number | null;
 }): Promise<ActionResult<{ id: number }>> {
