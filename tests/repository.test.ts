@@ -14,7 +14,6 @@ import {
   setOpeningBalance,
   listCategories,
   listCurrencies,
-  listExpenseGroups,
   listFinancialPlans,
   listIncomeItems,
   listPlanItems,
@@ -22,7 +21,6 @@ import {
   migrate,
   setPlanItemDone,
   upsertCategory,
-  upsertExpenseGroup,
   upsertFinancialPlan,
   upsertIncomeItem,
   upsertPlanItem,
@@ -233,41 +231,6 @@ describe("repository CRUD and metrics", () => {
     });
 
     expect(metrics.expenseByCategory).toEqual([{ categoryName: "Housing Updated", amountBaseMinor: 3000000 }]);
-  });
-
-  it("groups recurring expenses by family in dashboard metrics", () => {
-    const category = listCategories("expense")[0];
-    upsertExpenseGroup({ name: "Car" });
-    const group = listExpenseGroups().find((item) => item.name === "Car");
-    expect(group).toBeDefined();
-
-    upsertRecurringExpense({
-      categoryId: category.id,
-      groupId: group!.id,
-      description: "Car payment",
-      currencyCode: "UYU",
-      amountMinor: 2103300,
-      fxRateToBase: null,
-      frequency: "monthly",
-      isOptional: false,
-      startDate: "2026-01-01",
-      endDate: null
-    });
-
-    const currencies = listCurrencies();
-    const baseCurrency = currencies.find((currency) => currency.isBase);
-    expect(baseCurrency).toBeDefined();
-
-    const metrics = calculateMonthMetrics({
-      month: "2026-05",
-      incomes: listIncomeItems(),
-      expenses: listRecurringExpenses(),
-      currencies,
-      baseCurrency: baseCurrency!
-    });
-
-    expect(metrics.expenseByGroup).toEqual([{ groupName: "Car", amountBaseMinor: 2103300 }]);
-    expect(metrics.expenseWithOptionalByGroup).toEqual([{ groupName: "Car", amountBaseMinor: 2103300 }]);
   });
 
   it("keeps optional expenses out of the base projection and includes them in the optional scenario", () => {

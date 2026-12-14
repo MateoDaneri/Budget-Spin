@@ -22,7 +22,6 @@ import { getDb } from "./client";
 import {
   LOCAL_USER_ID,
   getBaseCurrency,
-  getDefaultExpenseGroupId,
   listContacts,
   listTransactions,
   migrate,
@@ -99,8 +98,6 @@ type CommitmentRowRecord = {
   budget_role: BudgetRole;
   category_id: number;
   category_name: string;
-  group_id: number;
-  group_name: string;
   currency_code: string | null;
   amount_minor: number | null;
   fx_rate_to_base: number | null;
@@ -130,8 +127,6 @@ function mapCommitmentRow(row: CommitmentRowRecord): Commitment {
     budgetRole: row.budget_role,
     categoryId: row.category_id,
     categoryName: row.category_name,
-    groupId: row.group_id,
-    groupName: row.group_name,
     currencyCode: row.currency_code,
     amountMinor: row.amount_minor,
     fxRateToBase: row.fx_rate_to_base,
@@ -155,14 +150,12 @@ function mapCommitmentRow(row: CommitmentRowRecord): Commitment {
 
 export function listCommitments(includeInactive = true): Commitment[] {
   migrate();
-  const defaultGroupId = getDefaultExpenseGroupId();
   const activeClause = includeInactive ? "" : "AND c.is_active = 1";
   const rows = getDb()
     .prepare(`
       SELECT
         c.id, c.user_id, c.name, c.payment_mode, c.budget_role,
         c.category_id, cat.name AS category_name,
-        COALESCE(g.id, ?) AS group_id, COALESCE(g.name, 'General') AS group_name,
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
@@ -170,24 +163,21 @@ export function listCommitments(includeInactive = true): Commitment[] {
         c.legacy_bill_id, c.legacy_expense_id, c.created_at, c.updated_at
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
-      LEFT JOIN expense_groups g ON g.id = c.group_id
       WHERE c.user_id = ? ${activeClause}
       ORDER BY c.is_active DESC, c.name, c.id
     `)
-    .all(defaultGroupId, LOCAL_USER_ID) as CommitmentRowRecord[];
+    .all(LOCAL_USER_ID) as CommitmentRowRecord[];
 
   return rows.map(mapCommitmentRow);
 }
 
 export function getCommitment(id: number): Commitment | null {
   migrate();
-  const defaultGroupId = getDefaultExpenseGroupId();
   const row = getDb()
     .prepare(`
       SELECT
         c.id, c.user_id, c.name, c.payment_mode, c.budget_role,
         c.category_id, cat.name AS category_name,
-        COALESCE(g.id, ?) AS group_id, COALESCE(g.name, 'General') AS group_name,
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
@@ -195,10 +185,9 @@ export function getCommitment(id: number): Commitment | null {
         c.legacy_bill_id, c.legacy_expense_id, c.created_at, c.updated_at
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
-      LEFT JOIN expense_groups g ON g.id = c.group_id
       WHERE c.id = ? AND c.user_id = ?
     `)
-    .get(defaultGroupId, id, LOCAL_USER_ID) as CommitmentRowRecord | undefined;
+    .get(id, LOCAL_USER_ID) as CommitmentRowRecord | undefined;
 
   return row ? mapCommitmentRow(row) : null;
 }
@@ -210,20 +199,17 @@ export function getCommitment(id: number): Commitment | null {
  */
 export function listBudgetedCommitments(): BudgetedCommitment[] {
   migrate();
-  const defaultGroupId = getDefaultExpenseGroupId();
   const rows = getDb()
     .prepare(`
       SELECT
         c.id, c.user_id, c.name, c.budget_role,
         c.category_id, cat.name AS category_name,
-        COALESCE(g.id, ?) AS group_id, COALESCE(g.name, 'General') AS group_name,
         c.currency_code, c.amount_minor, c.fx_rate_to_base, c.frequency,
         c.custom_interval, c.custom_unit, c.custom_anchor,
         c.custom_day_of_month, c.custom_day_of_week,
         c.start_date, c.end_date, c.is_active, c.is_card_payment
       FROM commitments c
       JOIN categories cat ON cat.id = c.category_id
-      LEFT JOIN expense_groups g ON g.id = c.group_id
       WHERE c.user_id = ?
         AND c.is_active = 1
         AND c.budget_role != 'not_budgeted'
@@ -231,15 +217,13 @@ export function listBudgetedCommitments(): BudgetedCommitment[] {
         AND c.currency_code IS NOT NULL
       ORDER BY c.name, c.id
     `)
-    .all(defaultGroupId, LOCAL_USER_ID) as Array<{
+    .all(LOCAL_USER_ID) as Array<{
     id: number;
     user_id: string;
     name: string;
     budget_role: BudgetRole;
     category_id: number;
     category_name: string;
-    group_id: number;
-    group_name: string;
     currency_code: string;
     amount_minor: number;
     fx_rate_to_base: number | null;
@@ -260,8 +244,6 @@ export function listBudgetedCommitments(): BudgetedCommitment[] {
     userId: row.user_id,
     categoryId: row.category_id,
     categoryName: row.category_name,
-    groupId: row.group_id,
-    groupName: row.group_name,
     description: row.name,
     currencyCode: row.currency_code,
     amountMinor: row.amount_minor,
@@ -287,7 +269,6 @@ export type SaveCommitmentInput = {
   paymentMode: PaymentMode;
   budgetRole: BudgetRole;
   categoryId: number;
-  groupId?: number | null;
   currencyCode: string | null;
   amountMinor: number | null;
   fxRateToBase: number | null;
@@ -326,14 +307,6 @@ export function saveCommitment(input: SaveCommitmentInput): number {
     .get(input.categoryId, LOCAL_USER_ID);
   if (!category) {
     throw new FormError("invalid-option", "Category");
-  }
-
-  const groupId = input.groupId ?? getDefaultExpenseGroupId();
-  const group = db
-    .prepare("SELECT 1 FROM expense_groups WHERE id = ? AND user_id = ?")
-    .get(groupId, LOCAL_USER_ID);
-  if (!group) {
-    throw new FormError("invalid-option", "Expense group");
   }
 
   const baseCurrency = getBaseCurrency();
@@ -409,7 +382,7 @@ export function saveCommitment(input: SaveCommitmentInput): number {
 
       db.prepare(`
         UPDATE commitments
-        SET name = ?, payment_mode = ?, budget_role = ?, category_id = ?, group_id = ?,
+        SET name = ?, payment_mode = ?, budget_role = ?, category_id = ?,
           currency_code = ?, amount_minor = ?, fx_rate_to_base = ?, frequency = ?,
           custom_interval = ?, custom_unit = ?, custom_anchor = ?,
           custom_day_of_month = ?, custom_day_of_week = ?,
@@ -420,7 +393,6 @@ export function saveCommitment(input: SaveCommitmentInput): number {
         input.paymentMode,
         input.budgetRole,
         input.categoryId,
-        groupId,
         currencyCode,
         amountMinor,
         fxRateToBase,
@@ -463,12 +435,12 @@ export function saveCommitment(input: SaveCommitmentInput): number {
     const result = db
       .prepare(`
         INSERT INTO commitments (
-          user_id, name, payment_mode, budget_role, category_id, group_id,
+          user_id, name, payment_mode, budget_role, category_id,
           currency_code, amount_minor, fx_rate_to_base, frequency,
           custom_interval, custom_unit, custom_anchor, custom_day_of_month, custom_day_of_week,
           due_day, start_date, end_date, is_active, created_at, updated_at, is_card_payment
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
       `)
       .run(
         LOCAL_USER_ID,
@@ -476,7 +448,6 @@ export function saveCommitment(input: SaveCommitmentInput): number {
         input.paymentMode,
         input.budgetRole,
         input.categoryId,
-        groupId,
         currencyCode,
         amountMinor,
         fxRateToBase,
@@ -865,7 +836,6 @@ export type CreateCommitmentFromTransactionInput = {
   paymentMode: PaymentMode;
   budgetRole: BudgetRole;
   categoryId: number;
-  groupId?: number | null;
   dueDay?: number | null;
   fxRateToBase?: number | null;
 };
@@ -902,11 +872,6 @@ export function createCommitmentFromTransaction(input: CreateCommitmentFromTrans
     .get(input.categoryId, LOCAL_USER_ID);
   if (!category) {
     throw new FormError("invalid-option", "Category");
-  }
-
-  const groupId = input.groupId ?? getDefaultExpenseGroupId();
-  if (!db.prepare("SELECT 1 FROM expense_groups WHERE id = ? AND user_id = ?").get(groupId, LOCAL_USER_ID)) {
-    throw new FormError("invalid-option", "Expense group");
   }
 
   const dueDay = input.dueDay ?? null;
@@ -982,11 +947,11 @@ export function createCommitmentFromTransaction(input: CreateCommitmentFromTrans
     const inserted = db
       .prepare(`
         INSERT INTO commitments (
-          user_id, name, payment_mode, budget_role, category_id, group_id,
+          user_id, name, payment_mode, budget_role, category_id,
           currency_code, amount_minor, fx_rate_to_base, frequency,
           due_day, start_date, end_date, is_active, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'monthly', ?, ?, NULL, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'monthly', ?, ?, NULL, 1, ?, ?)
       `)
       .run(
         LOCAL_USER_ID,
@@ -994,7 +959,6 @@ export function createCommitmentFromTransaction(input: CreateCommitmentFromTrans
         input.paymentMode,
         input.budgetRole,
         input.categoryId,
-        groupId,
         txn.currencyCode,
         txn.amountMinor,
         fxRateToBase,

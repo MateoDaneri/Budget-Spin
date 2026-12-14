@@ -13,9 +13,6 @@ export type MonthMetrics = {
   expenseByCategory: Array<{ categoryName: string; amountBaseMinor: number }>;
   optionalExpenseByCategory: Array<{ categoryName: string; amountBaseMinor: number }>;
   expenseWithOptionalByCategory: Array<{ categoryName: string; amountBaseMinor: number }>;
-  expenseByGroup: Array<{ groupName: string; amountBaseMinor: number }>;
-  optionalExpenseByGroup: Array<{ groupName: string; amountBaseMinor: number }>;
-  expenseWithOptionalByGroup: Array<{ groupName: string; amountBaseMinor: number }>;
 };
 
 export function calculateMonthMetrics(input: {
@@ -31,8 +28,6 @@ export function calculateMonthMetrics(input: {
   let optionalExpenseBaseMinor = 0;
   const expenseByCategory = new Map<string, number>();
   const optionalExpenseByCategory = new Map<string, number>();
-  const expenseByGroup = new Map<string, number>();
-  const optionalExpenseByGroup = new Map<string, number>();
 
   for (const income of input.incomes) {
     const occurrences = countOccurrencesInMonth({
@@ -84,7 +79,6 @@ export function calculateMonthMetrics(input: {
     }
 
     const targetCategoryTotal = expense.isOptional ? optionalExpenseByCategory : expenseByCategory;
-    const targetGroupTotal = expense.isOptional ? optionalExpenseByGroup : expenseByGroup;
 
     if (expense.isOptional) {
       optionalExpenseBaseMinor += amountBaseMinor;
@@ -93,11 +87,9 @@ export function calculateMonthMetrics(input: {
     }
 
     targetCategoryTotal.set(expense.categoryName, (targetCategoryTotal.get(expense.categoryName) ?? 0) + amountBaseMinor);
-    targetGroupTotal.set(expense.groupName, (targetGroupTotal.get(expense.groupName) ?? 0) + amountBaseMinor);
   }
 
   const expenseWithOptionalByCategory = mergeTotals(expenseByCategory, optionalExpenseByCategory);
-  const expenseWithOptionalByGroup = mergeTotals(expenseByGroup, optionalExpenseByGroup);
 
   return {
     month: input.month,
@@ -107,12 +99,9 @@ export function calculateMonthMetrics(input: {
     expenseWithOptionalBaseMinor: expenseBaseMinor + optionalExpenseBaseMinor,
     netBaseMinor: incomeBaseMinor - expenseBaseMinor,
     netWithOptionalBaseMinor: incomeBaseMinor - expenseBaseMinor - optionalExpenseBaseMinor,
-    expenseByCategory: sortNamedTotals(expenseByCategory, "categoryName"),
-    optionalExpenseByCategory: sortNamedTotals(optionalExpenseByCategory, "categoryName"),
-    expenseWithOptionalByCategory: sortNamedTotals(expenseWithOptionalByCategory, "categoryName"),
-    expenseByGroup: sortNamedTotals(expenseByGroup, "groupName"),
-    optionalExpenseByGroup: sortNamedTotals(optionalExpenseByGroup, "groupName"),
-    expenseWithOptionalByGroup: sortNamedTotals(expenseWithOptionalByGroup, "groupName")
+    expenseByCategory: sortCategoryTotals(expenseByCategory),
+    optionalExpenseByCategory: sortCategoryTotals(optionalExpenseByCategory),
+    expenseWithOptionalByCategory: sortCategoryTotals(expenseWithOptionalByCategory)
   };
 }
 
@@ -128,10 +117,10 @@ function mergeTotals(...totals: Array<Map<string, number>>) {
   return merged;
 }
 
-function sortNamedTotals<TName extends "categoryName" | "groupName">(totals: Map<string, number>, nameKey: TName) {
+function sortCategoryTotals(totals: Map<string, number>) {
   return Array.from(totals.entries())
     .filter(([, amountBaseMinor]) => amountBaseMinor !== 0)
-    .map(([name, amountBaseMinor]) => ({ [nameKey]: name, amountBaseMinor }) as Record<TName, string> & { amountBaseMinor: number })
+    .map(([categoryName, amountBaseMinor]) => ({ categoryName, amountBaseMinor }))
     .sort((a, b) => b.amountBaseMinor - a.amountBaseMinor);
 }
 

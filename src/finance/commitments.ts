@@ -42,8 +42,6 @@ export type Commitment = {
   budgetRole: BudgetRole;
   categoryId: number;
   categoryName: string;
-  groupId: number;
-  groupName: string;
   currencyCode: string | null;
   amountMinor: number | null;
   fxRateToBase: number | null;
