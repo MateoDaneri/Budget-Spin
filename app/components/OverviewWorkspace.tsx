@@ -226,8 +226,13 @@ export function OverviewWorkspace(props: Props) {
       {/* Spent vs Plan */}
       <section className="card" aria-label="Spent versus plan">
         <div className="card-header">
-          <h2 className="card-title">Spent vs plan</h2>
-          <span className="subtle">Observed ledger vs budgeted commitments</span>
+          <div>
+            <h2 className="card-title">Spent vs plan</h2>
+            <span className="subtle">Observed ledger vs budgeted commitments</span>
+          </div>
+          <Link href={`/spending?month=${props.month}`} className="subtle">
+            Analyze by category →
+          </Link>
         </div>
         {props.planBars.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>

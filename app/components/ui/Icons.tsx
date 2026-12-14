@@ -28,6 +28,14 @@ export function OverviewIcon({ size = 17, ...props }: IconProps) {
   );
 }
 
+export function SpendingIcon({ size = 17, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M4 19V11M10 19V5M16 19V9M22 19H2" />
+    </svg>
+  );
+}
+
 export function CommitmentsIcon({ size = 17, ...props }: IconProps) {
   return (
     <svg {...baseProps(size, props)}>

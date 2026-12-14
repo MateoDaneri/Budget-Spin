@@ -40,6 +40,7 @@ export async function setCategoryInlineAction(input: {
     if (input.source === "splitwise") setSplitwiseCategory(input.id, input.categoryId);
     else setTransactionCategory(input.id, input.categoryId);
     revalidatePath("/");
+    revalidatePath("/spending");
     revalidatePath("/commitments");
     revalidatePath("/transactions");
     revalidatePath("/plans");
