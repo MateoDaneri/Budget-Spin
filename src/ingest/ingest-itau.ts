@@ -1,4 +1,6 @@
 import { getIngestCursor, insertCardPayment, insertImportedTransaction, listCurrencies, recordIngestRun, saveIngestCursor } from "@/src/db/repository";
+import { isGeminiAutoCategorizeEnabled, isGeminiConfigured } from "@/src/categorize/gemini";
+import { categorizeUncategorizedItauMerchants } from "@/src/categorize/run-categorize";
 import { parseMoneyToMinor } from "@/src/finance/money";
 import { fetchQuarantinedMail, fetchRecentMail, mailboxCursorKey, readImapConfigFromEnv, type ImapConfig, type IngestCursor, type MailBatch } from "./imap";
 import { isItauAviso, parseItauAviso, UnrecognizedNoticeError, type ItauEmailInput } from "./itau-parser";
@@ -93,6 +95,14 @@ export async function runItauIngest(options?: {
     recordIngestRun({ source: SOURCE, startedAt, messagesSeen, inserted, skipped, status: quarantine.count() ? "error" : "ok", ...(quarantine.count() ? { error: "Unrecognized notices retained for review." } : {}) });
     // Statement history has its own cursor and quarantine; a failure does not rewind purchases.
     if (!options?.fetcher) { try { await runStatementIngest(config); } catch { /* Recorded separately. */ } }
+    // Opt-in Gemini categorization on verified (sender_auth='pass') new Itaú purchases; non-fatal.
+    if (!options?.fetcher && inserted > 0 && isGeminiAutoCategorizeEnabled() && isGeminiConfigured()) {
+      try {
+        await categorizeUncategorizedItauMerchants();
+      } catch {
+        /* Never break IMAP ingest or rewind checkpoints if Gemini is unreachable. */
+      }
+    }
     return { messagesSeen, inserted, skipped };
   } catch (error) {
     // Provider exceptions can contain server-supplied text; never persist it.

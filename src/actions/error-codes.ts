@@ -31,7 +31,9 @@ export const FORM_ERROR_MESSAGES = {
   "transaction-not-trackable": "That movement cannot be tracked as a commitment.",
   "invalid-category": "The selected category is not valid.",
   "invalid-contact": "Could not save the contact name.",
-  "invalid-review": "Invalid review decision."
+  "invalid-review": "Invalid review decision.",
+  "gemini-not-configured": "Gemini categorization is not configured on the server (set GEMINI_API_KEY).",
+  "gemini-categorize-failed": "Could not categorize merchants with Gemini right now. Please try again."
 } as const;
 
 export type FormErrorCode = keyof typeof FORM_ERROR_MESSAGES | "unexpected";

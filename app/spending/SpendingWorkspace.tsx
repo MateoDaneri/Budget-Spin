@@ -2,8 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { CategoryPill, categoryColor, type CategoryOption } from "@/app/components/ui/CategoryPill";
+import { useToast } from "@/app/components/ui/ToastProvider";
+import { formErrorMessage } from "@/src/actions/error-codes";
+import { categorizeItauWithGeminiAction } from "@/src/actions/import-categories";
 import type { Currency } from "@/src/db/repository";
 import { formatMoney } from "@/src/finance/money";
 import type { CurrencySpendingReport, MonthlySpendingReport } from "@/src/finance/spending-analytics";
@@ -17,6 +20,7 @@ type Props = {
   currencies: Currency[];
   categories: CategoryOption[];
   initialCurrency: string;
+  geminiConfigured: boolean;
 };
 
 const OTHER_SLICE_COLOR = "#64748b";
@@ -50,6 +54,9 @@ function paymentBadgeLabel(method: "credit" | "debit" | "splitwise" | null): str
 }
 
 export function SpendingWorkspace(props: Props) {
+  const router = useRouter();
+  const { notify } = useToast();
+  const [isCategorizing, startCategorize] = useTransition();
   const availableCurrencies = props.report.reports.map((r) => r.currency);
   const [selectedCurrency, setSelectedCurrency] = useState<string>(
     availableCurrencies.includes(props.initialCurrency)
@@ -85,6 +92,34 @@ export function SpendingWorkspace(props: Props) {
     setHoveredMonth(null);
   };
 
+  const handleGeminiCategorize = () => {
+    startCategorize(async () => {
+      const res = await categorizeItauWithGeminiAction({ month: props.report.month });
+      if (!res.ok) {
+        notify(formErrorMessage(res.errorCode) ?? "Could not categorize merchants.", { tone: "error" });
+        return;
+      }
+      const { categorizedMerchants, updatedTransactions, skippedLowConfidence, appliedFromRules, skippedUnauthenticated } =
+        res.data;
+      if (updatedTransactions === 0) {
+        const reason =
+          skippedUnauthenticated > 0
+            ? `Skipped ${skippedUnauthenticated} unverified notice(s) — only verified Itaú notices are categorized.`
+            : skippedLowConfidence > 0
+              ? `Gemini left ${skippedLowConfidence} merchant(s) in Other for manual review.`
+              : "No new verified Itaú merchants needed categorization this month.";
+        notify(reason);
+      } else {
+        const parts = [`Updated ${updatedTransactions} movement(s)`];
+        if (categorizedMerchants > 0) parts.push(`${categorizedMerchants} merchant(s) via Gemini`);
+        if (appliedFromRules > 0) parts.push(`${appliedFromRules} from local rules`);
+        if (skippedLowConfidence > 0) parts.push(`${skippedLowConfidence} left for review`);
+        notify(parts.join(" · "));
+        router.refresh();
+      }
+    });
+  };
+
   const rangeParam = props.report.monthsCount;
 
   // Filtered itemized movements for the selected month.
@@ -111,6 +146,16 @@ export function SpendingWorkspace(props: Props) {
           </p>
         </div>
         <div className="ws-actions">
+          {props.geminiConfigured && activeReport && activeReport.uncategorizedOrOtherCount > 0 ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isCategorizing}
+              onClick={handleGeminiCategorize}
+            >
+              {isCategorizing ? "Categorizing…" : "Auto-categorize with Gemini"}
+            </button>
+          ) : null}
           <div className="tab-bar" role="group" aria-label="Time window">
             <Link
               href={`/spending?month=${props.report.month}&range=6&currency=${selectedCurrency}`}

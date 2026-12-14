@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { SpendingWorkspace } from "@/app/spending/SpendingWorkspace";
 import { getCurrentSession } from "@/src/auth/session";
+import { isGeminiConfigured } from "@/src/categorize/gemini";
 import { getBaseCurrency, listCategories, listCurrencies, listTransactions } from "@/src/db/repository";
 import { addMonths, currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
 import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
@@ -62,6 +63,7 @@ export default async function SpendingPage({ searchParams }: Props) {
       currencies={currencies}
       categories={categories}
       initialCurrency={initialCurrency}
+      geminiConfigured={isGeminiConfigured()}
     />
   );
 }
