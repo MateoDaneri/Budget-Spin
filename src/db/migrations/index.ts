@@ -4,6 +4,7 @@ import { paymentMethodBackfill } from "./0003_payment_method_backfill";
 import { paymentProfilesMigration } from "./0004_payment_profiles";
 import { confirmPendingTransactionsMigration } from "./0005_confirm_pending_transactions";
 import { receiptLinksMigration } from "./0006_receipt_links";
+import { commitmentsModelMigration } from "./0007_commitments_model";
 import type { Migration } from "./types";
 
 /**
@@ -17,7 +18,8 @@ export const MIGRATIONS: readonly Migration[] = [
   paymentMethodBackfill,
   paymentProfilesMigration,
   confirmPendingTransactionsMigration,
-  receiptLinksMigration
+  receiptLinksMigration,
+  commitmentsModelMigration
 ];
 
 export type { Migration } from "./types";

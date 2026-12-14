@@ -85,48 +85,37 @@ amounts display in source currency and cycle on click, FX stored per record with
 automatic lookup in forms.
 
 ## UI layout & navigation
-Not a roadmap phase. Describes the layout as it is on `main`.
+Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending CI verification and deployment) to **Paradigm B — Master-Detail Split Workspace**.
 
 - **Two render paths** in `app/layout.tsx`, chosen by `getCurrentSession()`:
   without a session, `auth-shell` > `auth-topbar` (brand + theme toggle) + the
-  page (login); with a session, `app-layout` > `sidebar` (brand, `NavLinks`,
-  theme toggle + logout form) + `mobile-navigation` (`MobileNav`) +
-  `app-content` > `content-inner` (`Breadcrumb` + page content), with a "Skip
-  to main content" link first.
-- **Single source of truth:** `app/components/nav-config.ts` defines the 10
-  routes and the `isNavLinkActive` / `matchNavLink` helpers. Sidebar, mobile
-  bar and breadcrumb all read from it.
+  page (login); with a session, `ToastProvider` > `app-layout` > `sidebar`
+  (brand, `NavLinks` with live pending manual-obligation badge, theme toggle +
+  sign-out form) + `mobile-navigation` (`MobileNav` 5-tab fixed bottom bar) +
+  `app-content` (2-pane `SplitWorkspace`: scrollable center pane + persistent
+  right Inspector on desktop, full-screen slide-over sheet on mobile `< 680px`),
+  with a "Skip to main content" link first.
+- **Single source of truth:** `app/components/nav-config.ts` defines the **5
+  top-level destinations** (4 daily workspaces + Settings) and the
+  `isNavLinkActive` / `matchNavLink` helpers:
 
-| # | Route | Label | Mobile placement |
-|---|---|---|---|
-| 1 | `/` | Overview | Bar |
-| 2 | `/income` | Income | More menu |
-| 3 | `/expenses` | Expenses | Bar |
-| 4 | `/balance` | Balance | More menu |
-| 5 | `/bills` | Bills | More menu |
-| 6 | `/transactions` | Transactions | Bar |
-| 7 | `/splitwise` | Splitwise | More menu |
-| 8 | `/plans` | Plans | Bar |
-| 9 | `/categories` | Categories | More menu |
-| 10 | `/setup` | Setup | More menu |
+| # | Route | Label | Role | Legacy redirects (`force-dynamic`) |
+|---|---|---|---|---|
+| 1 | `/` | Overview | Real net & balance, Needs Attention queue, Spent vs Plan, 6-month trend, Month Summary + Sync Health Inspector | — |
+| 2 | `/commitments` | Commitments | Unified Obligations (`Due`), Auto Subscriptions (`Auto`), and Category Budgets (`Budgets`) + Visa statements & Month Evidence Inspector | `/bills` → `/commitments?tab=due`, `/expenses` → `/commitments?tab=auto` |
+| 3 | `/transactions` | Activity | Bank & Receipts (Latest 200, search, filter pills, `sender_auth` badges, inline auto-save `CategoryPill`) + on-demand `Splitwise` tab (balances, pair reconciliation, `BalanceHistory`) | `/splitwise` → `/transactions?tab=splitwise` |
+| 4 | `/plans` | Plans | Savings goals & purchase checklists projected against `listBudgetedCommitments()` | — |
+| 5 | `/settings` | Settings | Tabbed workspace for `Balance`, `Income`, `Categories & Families`, and `Setup & Sync` | `/balance` → `/settings?tab=balance`, `/income` → `/settings?tab=income`, `/categories` → `/settings?tab=categories`, `/setup` → `/settings?tab=setup` |
 
-- `app/components/NavLinks.tsx` (client, `usePathname`): sidebar nav; the
-  active link gets `is-active` and `aria-current="page"`.
-- `app/components/MobileNav.tsx` (client): four primary links in the bar
-  (`/`, `/transactions`, `/expenses`, `/plans`); the other six go in a
-  `<details>` "More" menu, which is marked active when one of them is the
-  current page and closes when a link is followed.
-- `app/components/NavIcon.tsx`: inline SVG icon per `NavIconKey`.
-- `app/components/Breadcrumb.tsx` (client): `Budget / <current section>`
-  from `matchNavLink(pathname)`; an unknown path falls back to Overview.
-- `/login` lives outside the nav; `/` is active only on the exact path, other
-  links also match their sub-paths.
-- **Security note:** navigation is presentation only; hiding a link does not
-  protect a route. Access is decided by `proxy.ts` / `decideAccess` (matcher
-  covers every path except Next static assets and the favicon). The actions in
-  `balance.ts`, `bills.ts`, `transactions.ts`, `reconciliation.ts` and
-  `import-categories.ts` also check the session themselves; the 15 actions in
-  `src/actions/forms.ts` rely on the proxy alone.
+- **Zero-dependency UI kit (`app/components/ui/`) & stylesheet (`app/globals.css`):**
+  - `Icons.tsx`: 24×24 stroke SVG icons (replaces removed `NavIcon.tsx`).
+  - `ToastProvider.tsx`: accessible `role="status"` toast stack with optional Undo callback.
+  - `CategoryPill.tsx`: inline category pill with color dot and fixed-coordinate popover calling `setCategoryInlineAction` via `useTransition` (zero per-row `Save` buttons).
+  - `SplitWorkspace.tsx`: reusable 2-pane (`center` + `inspector`) layout managing mobile Inspector sheet open/close with `← Back`.
+  - `app/globals.css`: modular Swiss Precision dark-first + crisp light mode token system (`100dvh` 3-column desktop, `58px` icon rail at `680px–1023px`, 5-tab mobile bottom nav with `safe-area-inset-bottom` at `< 680px`).
+- Legacy redirect pages validate `month` (`/^\d{4}-(0[1-9]|1[0-2])$/`) and allowlist `error` codes (`FORM_ERROR_MESSAGES` / `"unexpected"`) before redirecting.
+- `/login` lives outside the nav; `/` is active only on the exact path, other links also match their sub-paths.
+- **Security note:** navigation is presentation only; hiding a link does not protect a route. Access is decided by `proxy.ts` / `decideAccess` (matcher covers every path except Next static assets and the favicon). All Server Actions in `commitments.ts`, `settings.ts`, `balance.ts`, `bills.ts`, `transactions.ts`, `reconciliation.ts`, `import-categories.ts`, and `forms.ts` verify `await getCurrentSession()` server-side. On `/transactions`, `getSplitwiseBalances()` runs only when `tab === "splitwise"` and after confirming the session.
 
 ## Finance integrations — branch `claude/feature-conciliacion`
 
@@ -433,3 +422,17 @@ Local macOS extraction (`scripts/receipt-sync/`) reads `Itaúpagos` and `Pago DG
 | `app/api/ingest/receipts/route.ts` | POST-only endpoint: 503 unconfigured → 401 constant-time bearer check → 415 Content-Type → 413 streaming > 64 KiB cap → 400 schema → 409 in-process mutex → 200 summary |
 | `app/bills/page.tsx`, `app/bills/PaymentProfiles.tsx`, `app/transactions/page.tsx` | Unified display and unlinking of profile + receipt links on `/bills`, allowlisted receipt-run error alert on `/bills`, and `Receipt` + short date display on `/transactions` |
 | `scripts/receipt-sync/` | `extract_pdf_lines.swift`, `sync_receipts.py` (Python 3.9+ stdlib), `config.example.json`, `com.budgetspin.receipt-sync.plist.example` |
+
+## Unified Commitments domain — branch `neon/feature-commitments-gui`
+
+> **State: implemented on branch `neon/feature-commitments-gui` (pending CI verification and deployment).**
+
+Unifies manual obligations (`bills*`), automatic subscriptions (`recurring_expenses` with `match_key`), and category budgets into a single Commitments domain with three orthogonal axes: `payment_mode` (`manual` | `automatic` | `budget_only`), `budget_role` (`committed` | `optional` | `not_budgeted`), and cadence/amount/identity rules.
+
+| Component / table | Role |
+|---|---|
+| `src/db/migrations/0007_commitments_model.ts` | Expand-only transactional migration adding `commitments`, `commitment_rules`, `commitment_cycles`, and `commitment_payment_links` (mirrored 1:1 in `src/db/schema.ts`, legacy tables preserved for rollback safety). Lossless backfill copies `bills` first preserving `commitments.id = bills.id` and bumps `sqlite_sequence`, copies cycles/profiles/links, and migrates `recurring_expenses` synthesizing rules for all 4 legacy `match_key` formats (`merchant:`, `transfer-to:`, `transfer:<CUR>:<AMT>`, `payment:<net>:<cur>:<amt>`). |
+| `src/finance/commitments.ts` | Pure domain engine: rule validation, strict settlement guard (`isStrictSettlementRule`, `matchesStrictRule`) vs observational matching (`matchesObservationalRule`), `categorySpendFromContributions()` from `calculateActualMonth().contributions`, `commitmentsForMonth()`, and 6-month `commitmentHistory()`. |
+| `src/db/commitments.ts` | DB layer: CRUD, `listBudgetedCommitments()` (`RecurringExpense[]`-compatible source for Overview & Plans projections), FX/amount & custom-recurrence validation, automatic rule downgrade to `provisional` on `automatic → manual` switch, strict atomic `linkCommitmentPayment()`, `unlinkCommitmentPayment()`, `updateCommitmentExpectedAmount()`, and `createCommitmentFromTransaction()`. |
+| `src/ingest/ingest-receipts.ts` | Cutover to resolve active `payment_mode = 'manual'` rows in `commitments` (`billId` / unique normalized `billName`) and write `commitment_cycles` + `commitment_payment_links` (`link_source = 'receipt'`, `rule_id = NULL`), preserving the exact `POST /api/ingest/receipts` contract. |
+| `src/actions/commitments.ts`, `src/actions/settings.ts` | Authenticated structured-return (`ActionResult<T>`) Server Actions using fixed error codes in `src/actions/error-codes.ts` (never leaking raw exception text), alongside inline helpers in `transactions.ts`, `import-categories.ts`, and `reconciliation.ts`. |

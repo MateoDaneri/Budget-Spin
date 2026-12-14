@@ -2,35 +2,48 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { NavIcon } from "@/app/components/NavIcon";
-import { isNavLinkActive, navLinks } from "@/app/components/nav-config";
+import { isNavLinkActive, navLinks, type NavIconKey } from "./nav-config";
+import { ActivityIcon, CommitmentsIcon, OverviewIcon, PlansIcon, SettingsIcon } from "./ui/Icons";
 
-const primaryPaths = new Set(["/", "/transactions", "/expenses", "/plans"]);
+function NavIcon({ icon }: { icon: NavIconKey }) {
+  switch (icon) {
+    case "overview":
+      return <OverviewIcon size={18} />;
+    case "commitments":
+      return <CommitmentsIcon size={18} />;
+    case "activity":
+      return <ActivityIcon size={18} />;
+    case "plans":
+      return <PlansIcon size={18} />;
+    case "settings":
+      return <SettingsIcon size={18} />;
+  }
+}
 
-export function MobileNav() {
+export function MobileNav({ pendingCommitments = 0 }: { pendingCommitments?: number }) {
   const pathname = usePathname();
-  const primary = navLinks.filter((link) => primaryPaths.has(link.href));
-  const secondary = navLinks.filter((link) => !primaryPaths.has(link.href));
-  const secondaryActive = secondary.some((link) => isNavLinkActive(pathname, link.href));
 
   return (
-    <nav className="mobile-nav" aria-label="Mobile navigation">
-      {primary.map((link) => {
-        const active = isNavLinkActive(pathname, link.href);
-        return <Link key={link.href} href={link.href} className={active ? "is-active" : undefined} aria-current={active ? "page" : undefined}><NavIcon icon={link.icon} /><span>{link.label}</span></Link>;
-      })}
-      <details className="mobile-more">
-        <summary className={secondaryActive ? "is-active" : undefined} aria-label="More sections">
-          <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
-          <span>More</span>
-        </summary>
-        <div className="mobile-more-menu">
-          {secondary.map((link) => {
-            const active = isNavLinkActive(pathname, link.href);
-            return <Link key={link.href} href={link.href} className={active ? "is-active" : undefined} aria-current={active ? "page" : undefined} onClick={(event) => event.currentTarget.closest("details")?.removeAttribute("open")}><NavIcon icon={link.icon} /><span>{link.label}</span></Link>;
-          })}
-        </div>
-      </details>
+    <nav aria-label="Mobile navigation">
+      <ul className="mobile-nav-list">
+        {navLinks.map((link) => {
+          const active = isNavLinkActive(pathname, link.href);
+          const showBadge = link.href === "/commitments" && pendingCommitments > 0;
+          return (
+            <li key={link.href}>
+              <Link
+                href={link.href}
+                className={`mobile-nav-link ${active ? "active" : ""}`}
+                aria-current={active ? "page" : undefined}
+              >
+                <NavIcon icon={link.icon} />
+                <span>{link.mobileLabel}</span>
+                {showBadge ? <span className="mobile-nav-badge">{pendingCommitments}</span> : null}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
     </nav>
   );
 }

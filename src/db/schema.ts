@@ -521,6 +521,111 @@ export const billReceiptLinks = sqliteTable(
   ]
 );
 
+export const commitments = sqliteTable(
+  "commitments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    paymentMode: text("payment_mode", { enum: ["manual", "automatic", "budget_only"] }).notNull(),
+    budgetRole: text("budget_role", { enum: ["committed", "optional", "not_budgeted"] }).notNull(),
+    categoryId: integer("category_id").notNull().references(() => categories.id),
+    groupId: integer("group_id").references(() => expenseGroups.id),
+    currencyCode: text("currency_code").references(() => currencies.code),
+    amountMinor: integer("amount_minor"),
+    fxRateToBase: real("fx_rate_to_base"),
+    frequency: text("frequency", { enum: FREQUENCIES }).notNull().default("monthly"),
+    customInterval: integer("custom_interval"),
+    customUnit: text("custom_unit", { enum: ["weeks", "months", "years"] }),
+    customAnchor: text("custom_anchor", { enum: ["day_of_month", "day_of_week"] }),
+    customDayOfMonth: integer("custom_day_of_month"),
+    customDayOfWeek: integer("custom_day_of_week"),
+    dueDay: integer("due_day"),
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    legacyBillId: integer("legacy_bill_id"),
+    legacyExpenseId: integer("legacy_expense_id"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    index("commitments_owner_idx").on(table.userId, table.isActive),
+    uniqueIndex("commitments_legacy_bill_idx").on(table.userId, table.legacyBillId),
+    uniqueIndex("commitments_legacy_expense_idx").on(table.userId, table.legacyExpenseId),
+    rule("commitments_name_check", "length(name) BETWEEN 1 AND 120"),
+    rule("commitments_payment_mode_check", "payment_mode IN ('manual', 'automatic', 'budget_only')"),
+    rule("commitments_budget_role_check", "budget_role IN ('committed', 'optional', 'not_budgeted')"),
+    rule("commitments_amount_minor_check", "amount_minor IS NULL OR amount_minor >= 0"),
+    rule("commitments_frequency_check", "frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom')"),
+    rule("commitments_custom_interval_check", "custom_interval IS NULL OR custom_interval > 0"),
+    rule("commitments_custom_unit_check", "custom_unit IS NULL OR custom_unit IN ('weeks', 'months', 'years')"),
+    rule("commitments_custom_anchor_check", "custom_anchor IS NULL OR custom_anchor IN ('day_of_month', 'day_of_week')"),
+    rule("commitments_custom_day_of_month_check", "custom_day_of_month IS NULL OR custom_day_of_month BETWEEN 1 AND 31"),
+    rule("commitments_custom_day_of_week_check", "custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6"),
+    rule("commitments_due_day_check", "due_day IS NULL OR due_day BETWEEN 1 AND 31"),
+    rule("commitments_is_active_check", "is_active IN (0, 1)"),
+    rule("commitments_amount_currency_check", "amount_minor IS NULL OR currency_code IS NOT NULL")
+  ]
+);
+
+export const commitmentRules = sqliteTable(
+  "commitment_rules",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    commitmentId: integer("commitment_id").notNull().references(() => commitments.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: text("status", { enum: ["confirmed", "provisional"] }).notNull(),
+    rulesJson: text("rules_json").notNull(),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    legacyProfileId: integer("legacy_profile_id"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    index("commitment_rules_owner_idx").on(table.userId, table.commitmentId),
+    rule("commitment_rules_name_check", "length(name) BETWEEN 1 AND 120"),
+    rule("commitment_rules_status_check", "status IN ('confirmed', 'provisional')"),
+    rule("commitment_rules_rules_json_check", "json_valid(rules_json)"),
+    rule("commitment_rules_is_active_check", "is_active IN (0, 1)")
+  ]
+);
+
+export const commitmentCycles = sqliteTable(
+  "commitment_cycles",
+  {
+    commitmentId: integer("commitment_id").notNull().references(() => commitments.id, { onDelete: "cascade" }),
+    month: text("month").notNull(),
+    paidAt: text("paid_at").notNull()
+  },
+  (table) => [primaryKey({ columns: [table.commitmentId, table.month] })]
+);
+
+export const commitmentPaymentLinks = sqliteTable(
+  "commitment_payment_links",
+  {
+    commitmentId: integer("commitment_id").notNull(),
+    month: text("month").notNull(),
+    transactionId: integer("transaction_id").notNull().unique().references(() => transactions.id),
+    linkSource: text("link_source", { enum: ["profile", "receipt"] }).notNull(),
+    ruleId: integer("rule_id").references(() => commitmentRules.id),
+    linkedAt: text("linked_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.commitmentId, table.month] }),
+    foreignKey({
+      columns: [table.commitmentId, table.month],
+      foreignColumns: [commitmentCycles.commitmentId, commitmentCycles.month]
+    }).onDelete("cascade"),
+    rule("commitment_payment_links_link_source_check", "link_source IN ('profile', 'receipt')"),
+    rule(
+      "commitment_payment_links_rule_source_check",
+      "(link_source = 'profile' AND rule_id IS NOT NULL) OR (link_source = 'receipt' AND rule_id IS NULL)"
+    )
+  ]
+);
+
 /** Migration ledger, owned by src/db/migrator.ts. `checksum` is NULL for rows written before it existed. */
 export const schemaMigrations = sqliteTable("schema_migrations", {
   name: text("name").primaryKey(),

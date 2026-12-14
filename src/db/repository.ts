@@ -189,13 +189,29 @@ function migrateLegacyLocalUser() {
     "expense_groups",
     "income_items",
     "recurring_expenses",
-    "monthly_snapshots",
+    "commitments",
+    "commitment_rules",
     "financial_plans",
-    "plan_items"
+    "plan_items",
+    "bills",
+    "payment_profiles",
+    "balance_adjustments"
+  ];
+  const uniqueScopedTables = [
+    "monthly_snapshots",
+    "transactions",
+    "contacts",
+    "opening_balances",
+    "card_statements",
+    "card_payments"
   ];
 
   for (const tableName of childTables) {
     db.prepare(`UPDATE ${tableName} SET user_id = ? WHERE user_id = ?`).run(LOCAL_USER_ID, LEGACY_LOCAL_USER_ID);
+  }
+  for (const tableName of uniqueScopedTables) {
+    db.prepare(`UPDATE OR IGNORE ${tableName} SET user_id = ? WHERE user_id = ?`).run(LOCAL_USER_ID, LEGACY_LOCAL_USER_ID);
+    db.prepare(`DELETE FROM ${tableName} WHERE user_id = ?`).run(LEGACY_LOCAL_USER_ID);
   }
 
   db.prepare("DELETE FROM users WHERE id = ?").run(LEGACY_LOCAL_USER_ID);
@@ -234,6 +250,12 @@ function assignDefaultExpenseGroup() {
 
   db.prepare(`
     UPDATE recurring_expenses
+    SET group_id = ?
+    WHERE user_id = ? AND group_id IS NULL
+  `).run(defaultGroupId, LOCAL_USER_ID);
+
+  db.prepare(`
+    UPDATE commitments
     SET group_id = ?
     WHERE user_id = ? AND group_id IS NULL
   `).run(defaultGroupId, LOCAL_USER_ID);
@@ -561,10 +583,15 @@ export function deactivateExpenseGroup(id: number) {
     id,
     LOCAL_USER_ID
   );
+  db.prepare("UPDATE commitments SET group_id = ? WHERE group_id = ? AND user_id = ?").run(
+    defaultGroupId,
+    id,
+    LOCAL_USER_ID
+  );
   db.prepare("UPDATE expense_groups SET is_active = 0 WHERE id = ? AND user_id = ?").run(id, LOCAL_USER_ID);
 }
 
-function getDefaultExpenseGroupId() {
+export function getDefaultExpenseGroupId() {
   const db = getDb();
   let row = db
     .prepare("SELECT id FROM expense_groups WHERE user_id = ? AND name = ? ORDER BY id LIMIT 1")

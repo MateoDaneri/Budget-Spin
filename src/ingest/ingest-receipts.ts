@@ -302,23 +302,20 @@ export function ingestReceipts(rawPayload: unknown, now: Date = new Date()): Rec
     )
     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'itau_receipt', ?, NULL, 'confirmed', ?, 'purchase', NULL, NULL, NULL, NULL, 0, 0)
   `);
-  const findActiveBillByIdStmt = db.prepare(
-    "SELECT id FROM bills WHERE id = ? AND user_id = ? AND is_active = 1"
+  const findActiveCommitmentByIdStmt = db.prepare(
+    "SELECT id FROM commitments WHERE id = ? AND user_id = ? AND is_active = 1 AND payment_mode = 'manual'"
   );
-  const listActiveBillsStmt = db.prepare(
-    "SELECT id, name FROM bills WHERE user_id = ? AND is_active = 1"
+  const listActiveCommitmentsStmt = db.prepare(
+    "SELECT id, name FROM commitments WHERE user_id = ? AND is_active = 1 AND payment_mode = 'manual'"
   );
-  const hasPaymentLinkStmt = db.prepare(
-    "SELECT 1 FROM bill_payment_links WHERE bill_id = ? AND month = ?"
+  const hasCommitmentLinkStmt = db.prepare(
+    "SELECT 1 FROM commitment_payment_links WHERE commitment_id = ? AND month = ?"
   );
-  const hasReceiptLinkStmt = db.prepare(
-    "SELECT 1 FROM bill_receipt_links WHERE bill_id = ? AND month = ?"
-  );
-  const upsertBillPaymentStmt = db.prepare(
-    "INSERT INTO bill_payments (bill_id, month, paid_at) VALUES (?, ?, ?) ON CONFLICT(bill_id, month) DO NOTHING"
+  const upsertCommitmentCycleStmt = db.prepare(
+    "INSERT INTO commitment_cycles (commitment_id, month, paid_at) VALUES (?, ?, ?) ON CONFLICT(commitment_id, month) DO NOTHING"
   );
   const insertReceiptLinkStmt = db.prepare(
-    "INSERT INTO bill_receipt_links (bill_id, month, transaction_id, linked_at) VALUES (?, ?, ?, ?)"
+    "INSERT INTO commitment_payment_links (commitment_id, month, transaction_id, link_source, rule_id, linked_at) VALUES (?, ?, ?, 'receipt', NULL, ?)"
   );
 
   for (const item of prepared) {
@@ -359,26 +356,25 @@ export function ingestReceipts(rawPayload: unknown, now: Date = new Date()): Rec
         inserted += 1;
 
         if (item.billMonth !== undefined) {
-          let resolvedBillId: number | undefined;
+          let resolvedCommitmentId: number | undefined;
           if (item.billId !== undefined) {
-            const billRow = findActiveBillByIdStmt.get(item.billId, LOCAL_USER_ID) as { id: number } | undefined;
-            resolvedBillId = billRow?.id;
+            const row = findActiveCommitmentByIdStmt.get(item.billId, LOCAL_USER_ID) as { id: number } | undefined;
+            resolvedCommitmentId = row?.id;
           } else if (item.billName !== undefined) {
             const targetName = identityText(item.billName);
-            const activeBills = listActiveBillsStmt.all(LOCAL_USER_ID) as Array<{ id: number; name: string }>;
-            const matches = activeBills.filter((b) => identityText(b.name) === targetName);
+            const activeCommitments = listActiveCommitmentsStmt.all(LOCAL_USER_ID) as Array<{ id: number; name: string }>;
+            const matches = activeCommitments.filter((c) => identityText(c.name) === targetName);
             if (matches.length === 1) {
-              resolvedBillId = matches[0].id;
+              resolvedCommitmentId = matches[0].id;
             }
           }
 
           if (
-            resolvedBillId !== undefined &&
-            !hasPaymentLinkStmt.get(resolvedBillId, item.billMonth) &&
-            !hasReceiptLinkStmt.get(resolvedBillId, item.billMonth)
+            resolvedCommitmentId !== undefined &&
+            !hasCommitmentLinkStmt.get(resolvedCommitmentId, item.billMonth)
           ) {
-            upsertBillPaymentStmt.run(resolvedBillId, item.billMonth, txnDateIso);
-            insertReceiptLinkStmt.run(resolvedBillId, item.billMonth, transactionId, nowIso);
+            upsertCommitmentCycleStmt.run(resolvedCommitmentId, item.billMonth, txnDateIso);
+            insertReceiptLinkStmt.run(resolvedCommitmentId, item.billMonth, transactionId, nowIso);
             linked += 1;
           } else {
             linkWarnings += 1;
