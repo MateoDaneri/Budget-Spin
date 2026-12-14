@@ -95,24 +95,25 @@ Not a roadmap phase. Updated on branch `neon/feature-commitments-gui` (pending C
   `app-content` (2-pane `SplitWorkspace`: scrollable center pane + persistent
   right Inspector on desktop, full-screen slide-over sheet on mobile `< 680px`),
   with a "Skip to main content" link first.
-- **Single source of truth:** `app/components/nav-config.ts` defines the **5
-  top-level destinations** (4 daily workspaces + Settings) and the
+- **Single source of truth:** `app/components/nav-config.ts` defines the **6
+  top-level destinations** (5 daily workspaces + Settings) and the
   `isNavLinkActive` / `matchNavLink` helpers:
 
 | # | Route | Label | Role | Legacy redirects (`force-dynamic`) |
 |---|---|---|---|---|
 | 1 | `/` | Overview | Real net & balance, Needs Attention queue, Spent vs Plan, 6-month trend, Month Summary + Sync Health Inspector | — |
-| 2 | `/commitments` | Commitments | Unified Obligations (`Due`), Auto Subscriptions (`Auto`), and Category Budgets (`Budgets`) + Visa statements & Month Evidence Inspector | `/bills` → `/commitments?tab=due`, `/expenses` → `/commitments?tab=auto` |
-| 3 | `/transactions` | Activity | Bank & Receipts (Latest 200, search, filter pills, `sender_auth` badges, inline auto-save `CategoryPill`) + on-demand `Splitwise` tab (balances, pair reconciliation, `BalanceHistory`) | `/splitwise` → `/transactions?tab=splitwise` |
-| 4 | `/plans` | Plans | Savings goals & purchase checklists projected against `listBudgetedCommitments()` | — |
-| 5 | `/settings` | Settings | Tabbed workspace for `Balance`, `Income`, `Categories & Families`, and `Setup & Sync` | `/balance` → `/settings?tab=balance`, `/income` → `/settings?tab=income`, `/categories` → `/settings?tab=categories`, `/setup` → `/settings?tab=setup` |
+| 2 | `/spending` | Spending | Observed monthly spending analytics per currency (`buildMonthlySpendingReport` over `calculateActualMonth().contributions`): category donut & ranked breakdown, 6m/12m stacked month-over-month chart with category focus mode, daily cumulative pace vs previous month, top merchants, and filterable movements with inline `CategoryPill` recategorization | — |
+| 3 | `/commitments` | Commitments | Unified Obligations (`Due`), Auto Subscriptions (`Auto`), and Category Budgets (`Budgets`) + Visa statements & Month Evidence Inspector | `/bills` → `/commitments?tab=due`, `/expenses` → `/commitments?tab=auto` |
+| 4 | `/transactions` | Activity | Bank & Receipts (Latest 200, search, filter pills, `sender_auth` badges, inline auto-save `CategoryPill`) + on-demand `Splitwise` tab (balances, pair reconciliation, `BalanceHistory`) | `/splitwise` → `/transactions?tab=splitwise` |
+| 5 | `/plans` | Plans | Savings goals & purchase checklists projected against `listBudgetedCommitments()` | — |
+| 6 | `/settings` | Settings | Tabbed workspace for `Balance`, `Income`, `Categories & Families`, and `Setup & Sync` | `/balance` → `/settings?tab=balance`, `/income` → `/settings?tab=income`, `/categories` → `/settings?tab=categories`, `/setup` → `/settings?tab=setup` |
 
 - **Zero-dependency UI kit (`app/components/ui/`) & stylesheet (`app/globals.css`):**
   - `Icons.tsx`: 24×24 stroke SVG icons (replaces removed `NavIcon.tsx`).
   - `ToastProvider.tsx`: accessible `role="status"` toast stack with optional Undo callback.
   - `CategoryPill.tsx`: inline category pill with color dot and fixed-coordinate popover calling `setCategoryInlineAction` via `useTransition` (zero per-row `Save` buttons).
   - `SplitWorkspace.tsx`: reusable 2-pane (`center` + `inspector`) layout managing mobile Inspector sheet open/close with `← Back`.
-  - `app/globals.css`: modular Swiss Precision dark-first + crisp light mode token system (`100dvh` 3-column desktop, `58px` icon rail at `680px–1023px`, 5-tab mobile bottom nav with `safe-area-inset-bottom` at `< 680px`).
+  - `app/globals.css`: modular Swiss Precision dark-first + crisp light mode token system (`100dvh` 3-column desktop, `58px` icon rail at `680px–1023px`, 6-tab mobile bottom nav with `safe-area-inset-bottom` at `< 680px`).
 - Legacy redirect pages validate `month` (`/^\d{4}-(0[1-9]|1[0-2])$/`) and allowlist `error` codes (`FORM_ERROR_MESSAGES` / `"unexpected"`) before redirecting.
 - `/login` lives outside the nav; `/` is active only on the exact path, other links also match their sub-paths.
 - **Security note:** navigation is presentation only; hiding a link does not protect a route. Access is decided by `proxy.ts` / `decideAccess` (matcher covers every path except Next static assets and the favicon). All Server Actions in `commitments.ts`, `settings.ts`, `balance.ts`, `bills.ts`, `transactions.ts`, `reconciliation.ts`, `import-categories.ts`, and `forms.ts` verify `await getCurrentSession()` server-side. On `/transactions`, `getSplitwiseBalances()` runs only when `tab === "splitwise"` and after confirming the session.

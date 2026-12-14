@@ -9,6 +9,7 @@ import { ToastProvider } from "@/app/components/ui/ToastProvider";
 import { logoutAction } from "@/src/actions/auth";
 import { getCurrentSession } from "@/src/auth/session";
 import { listCommitmentCycles, listCommitments } from "@/src/db/commitments";
+import { listCardPayments } from "@/src/db/repository";
 import { currentMonthKey } from "@/src/finance/dates";
 import { countOccurrencesInMonth } from "@/src/finance/recurrence";
 import "./globals.css";
@@ -38,10 +39,12 @@ function countPendingManualObligations(): number {
   const month = currentMonthKey();
   const commitments = listCommitments(false);
   const paidIds = new Set(listCommitmentCycles(month).map((c) => c.commitmentId));
+  const hasCardPaymentNotice = listCardPayments(month).length > 0;
   let pending = 0;
   for (const c of commitments) {
     if (c.paymentMode !== "manual") continue;
     if (paidIds.has(c.id)) continue;
+    if (c.isCardPayment && hasCardPaymentNotice) continue;
     if (countOccurrencesInMonth({ ...c, month }) > 0) {
       pending += 1;
     }
