@@ -71,6 +71,7 @@ export type SaveCommitmentActionInput = {
   dueDay?: number | null;
   startDate?: string;
   endDate?: string | null;
+  isCardPayment?: boolean;
 };
 
 export async function saveCommitmentAction(
@@ -109,7 +110,8 @@ export async function saveCommitmentAction(
       customDayOfWeek: input.customDayOfWeek ?? null,
       dueDay: input.dueDay ?? null,
       startDate: input.startDate,
-      endDate: input.endDate ?? null
+      endDate: input.endDate ?? null,
+      isCardPayment: Boolean(input.isCardPayment)
     });
     revalidateWorkspace();
     return { ok: true, data: { id } };

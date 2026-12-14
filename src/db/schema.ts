@@ -547,7 +547,8 @@ export const commitments = sqliteTable(
     legacyBillId: integer("legacy_bill_id"),
     legacyExpenseId: integer("legacy_expense_id"),
     createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull()
+    updatedAt: text("updated_at").notNull(),
+    isCardPayment: integer("is_card_payment", { mode: "boolean" }).notNull().default(false)
   },
   (table) => [
     index("commitments_owner_idx").on(table.userId, table.isActive),
@@ -565,7 +566,8 @@ export const commitments = sqliteTable(
     rule("commitments_custom_day_of_week_check", "custom_day_of_week IS NULL OR custom_day_of_week BETWEEN 0 AND 6"),
     rule("commitments_due_day_check", "due_day IS NULL OR due_day BETWEEN 1 AND 31"),
     rule("commitments_is_active_check", "is_active IN (0, 1)"),
-    rule("commitments_amount_currency_check", "amount_minor IS NULL OR currency_code IS NOT NULL")
+    rule("commitments_amount_currency_check", "amount_minor IS NULL OR currency_code IS NOT NULL"),
+    rule("commitments_is_card_payment_check", "is_card_payment IN (0, 1)")
   ]
 );
 

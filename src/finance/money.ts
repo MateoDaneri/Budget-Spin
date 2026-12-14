@@ -38,12 +38,23 @@ export function parseSignedMoneyToMinor(value: string, minorUnit: number): numbe
 }
 
 export function formatMoney(amountMinor: number, currency: Currency) {
+  const major = amountMinor / 10 ** currency.minorUnit;
+
+  if (currency.code === "UYU" || currency.code === "USD") {
+    const formattedNumber = new Intl.NumberFormat("en", {
+      minimumFractionDigits: currency.minorUnit,
+      maximumFractionDigits: currency.minorUnit
+    }).format(Math.abs(major));
+    const sign = major < 0 ? "-" : "";
+    return currency.code === "UYU" ? `${sign}$${formattedNumber}` : `${sign}USD\u00a0${formattedNumber}`;
+  }
+
   return new Intl.NumberFormat("en", {
     style: "currency",
     currency: currency.code,
     minimumFractionDigits: currency.minorUnit,
     maximumFractionDigits: currency.minorUnit
-  }).format(amountMinor / 10 ** currency.minorUnit);
+  }).format(major);
 }
 
 export function toBaseMinor(input: {

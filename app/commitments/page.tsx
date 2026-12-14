@@ -6,6 +6,7 @@ import {
 } from "@/app/commitments/CommitmentsWorkspace";
 import { formErrorMessage } from "@/src/actions/error-codes";
 import {
+  listBudgetedCommitments,
   listCommitmentCycles,
   listCommitmentPaymentLinks,
   listCommitmentRules,
@@ -27,7 +28,9 @@ import { calculateActualMonth } from "@/src/finance/actual-spending";
 import {
   categorySpendFromContributions,
   commitmentHistory,
-  commitmentsForMonth
+  commitmentsForMonth,
+  deductCardBilledCommitments,
+  detectCardBilledCommitmentIds
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths } from "@/src/finance/dates";
 import { formatMoney } from "@/src/finance/money";
@@ -85,6 +88,20 @@ export default async function CommitmentsPage({ searchParams }: Props) {
     categorySpendByMonth.set(m, categorySpendFromContributions(actual, transactions, shared));
   }
 
+  const cardPaidDates = listCardPayments(month);
+  const cardPaidMonths = new Set(windowMonths.filter((m) => listCardPayments(m).length > 0));
+  const cardBilledIds = detectCardBilledCommitmentIds({
+    commitments,
+    rules,
+    transactions,
+    ownDestinations
+  });
+  const { deductions } = deductCardBilledCommitments({
+    month,
+    budgetedCommitments: listBudgetedCommitments(),
+    cardBilledIds
+  });
+
   const rows = commitmentsForMonth({
     month,
     today: dateOnly(new Date()),
@@ -94,7 +111,8 @@ export default async function CommitmentsPage({ searchParams }: Props) {
     links,
     transactions,
     ownDestinations,
-    categorySpendByCurrency: categorySpendByMonth.get(month)
+    categorySpendByCurrency: categorySpendByMonth.get(month),
+    cardPaidDates
   });
 
   const items: CommitmentWorkspaceItem[] = rows.map((row) => ({
@@ -106,8 +124,10 @@ export default async function CommitmentsPage({ searchParams }: Props) {
       links,
       transactions,
       ownDestinations,
-      categorySpendByMonth
-    })
+      categorySpendByMonth,
+      cardPaidMonths
+    }),
+    cardDeduction: deductions.get(row.commitment.id) ?? null
   }));
 
   const uyu = currencies.find((c) => c.code === "UYU");
@@ -122,7 +142,7 @@ export default async function CommitmentsPage({ searchParams }: Props) {
       usdFormatted: s.totalUsdMinor !== null && usd ? formatMoney(s.totalUsdMinor, usd) : null
     }));
 
-  const cardPaidOn = listCardPayments(month).map((paidAt) => paidAt.slice(0, 10));
+  const cardPaidOn = cardPaidDates.map((paidAt) => paidAt.slice(0, 10));
   const receiptRun = latestReceiptIngestRun();
   const receiptRunAlert =
     receiptRun?.status === "error"

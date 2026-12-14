@@ -1,13 +1,16 @@
 import { PlansWorkspace, type PlanCardView } from "@/app/plans/PlansWorkspace";
 import { formErrorMessage } from "@/src/actions/error-codes";
-import { listBudgetedCommitments } from "@/src/db/commitments";
+import { listBudgetedCommitments, listCommitmentRules, listCommitments } from "@/src/db/commitments";
 import {
   getBaseCurrency,
+  listContacts,
   listCurrencies,
   listFinancialPlans,
   listIncomeItems,
-  listPlanItems
+  listPlanItems,
+  listTransactions
 } from "@/src/db/repository";
+import { detectCardBilledCommitmentIds } from "@/src/finance/commitments";
 import { currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
 import { calculatePlanProjection } from "@/src/finance/plans";
@@ -29,6 +32,13 @@ export default async function PlansPage({ searchParams }: Props) {
   const items = listPlanItems();
   const incomes = listIncomeItems();
   const budgetedCommitments = listBudgetedCommitments();
+  const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
+  const cardBilledIds = detectCardBilledCommitmentIds({
+    commitments: listCommitments(true),
+    rules: listCommitmentRules(),
+    transactions: listTransactions(Number.MAX_SAFE_INTEGER),
+    ownDestinations
+  });
   const currentMonth = currentMonthKey();
 
   const planViews: PlanCardView[] = plans.map((plan) => {
@@ -38,6 +48,7 @@ export default async function PlansPage({ searchParams }: Props) {
       items: planItems,
       incomes,
       expenses: budgetedCommitments,
+      cardBilledIds,
       currencies,
       baseCurrency,
       currentMonth

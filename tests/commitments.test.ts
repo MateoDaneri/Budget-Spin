@@ -62,11 +62,14 @@ import {
   categorySpendKey,
   commitmentHistory,
   commitmentsForMonth,
+  deductCardBilledCommitments,
+  detectCardBilledCommitmentIds,
   isStrictSettlementRule,
   matchesObservationalRule,
   matchesStrictRule,
   type CommitmentRule
 } from "@/src/finance/commitments";
+import { plannedExpenseByCurrency } from "@/src/finance/plan-vs-actual";
 
 let dbPath: string;
 
@@ -685,5 +688,248 @@ describe("Phase A Server Actions (auth guard & structured results)", () => {
 
     expect(await reviewTransactionInlineAction({ id: transferTxn.id, decision: "discarded" })).toEqual({ ok: true });
     expect(listTransactions().find((t) => t.id === transferTxn.id)?.status).toBe("discarded");
+  });
+});
+
+describe("credit card payment commitment & deduplication", () => {
+  it("persists isCardPayment on manual commitments and clears it when switching away from manual", () => {
+    migrate();
+    const cat = listCategories("expense", true)[0];
+
+    const id = saveCommitment({
+      name: "Pago de tarjeta",
+      paymentMode: "manual",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 3_000_000,
+      fxRateToBase: null,
+      dueDay: 10,
+      startDate: "2026-01-01",
+      isCardPayment: true
+    });
+    expect(getCommitment(id)?.isCardPayment).toBe(true);
+
+    saveCommitment({
+      id,
+      name: "Pago de tarjeta",
+      paymentMode: "automatic",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 3_000_000,
+      fxRateToBase: null,
+      startDate: "2026-01-01",
+      isCardPayment: true
+    });
+    expect(getCommitment(id)?.isCardPayment).toBe(false);
+  });
+
+  it("detects credit-card billed auto subscriptions from latest transaction history and prevents double-counting per currency", () => {
+    migrate();
+    const cat = listCategories("expense", true)[0];
+
+    const cardId = saveCommitment({
+      name: "Pago de tarjeta",
+      paymentMode: "manual",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 3_000_000, // $30,000.00 UYU
+      fxRateToBase: null,
+      dueDay: 10,
+      startDate: "2026-01-01",
+      isCardPayment: true
+    });
+    const creditSubUyu = saveCommitment({
+      name: "Gym Visa",
+      paymentMode: "automatic",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 250_000, // $2,500.00 UYU on credit
+      fxRateToBase: null,
+      startDate: "2026-01-01"
+    });
+    const debitSubUyu = saveCommitment({
+      name: "Debit Service",
+      paymentMode: "automatic",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 390_000, // $3,900.00 UYU on debit
+      fxRateToBase: null,
+      startDate: "2026-01-01"
+    });
+    const creditSubUsd = saveCommitment({
+      name: "Cloud USD",
+      paymentMode: "automatic",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "USD",
+      amountMinor: 10_000, // USD 100.00 on credit
+      fxRateToBase: 40,
+      startDate: "2026-01-01"
+    });
+
+    saveCommitmentRuleSet({
+      commitmentId: creditSubUyu,
+      name: "Gym",
+      status: "confirmed",
+      rules: [{ kind: "merchant", value: "GYM CLUB", bank: "", currencyCode: "UYU" }]
+    });
+    saveCommitmentRuleSet({
+      commitmentId: debitSubUyu,
+      name: "Debit",
+      status: "confirmed",
+      rules: [{ kind: "merchant", value: "DEBIT SVC", bank: "", currencyCode: "UYU" }]
+    });
+    saveCommitmentRuleSet({
+      commitmentId: creditSubUsd,
+      name: "Cloud",
+      status: "confirmed",
+      rules: [{ kind: "merchant", value: "CLOUD INC", bank: "", currencyCode: "USD" }]
+    });
+
+    insertImportedTransaction({
+      txnDate: "2026-10-05T12:00:00.000Z",
+      description: "GYM CLUB",
+      currencyCode: "UYU",
+      amountMinor: 250_000,
+      kind: "purchase",
+      paymentMethod: "debit",
+      source: "itau_email",
+      messageId: "card-dedup-1"
+    });
+    // Latest charge for GYM CLUB moved to credit card:
+    insertImportedTransaction({
+      txnDate: "2026-11-05T12:00:00.000Z",
+      description: "GYM CLUB",
+      currencyCode: "UYU",
+      amountMinor: 250_000,
+      kind: "purchase",
+      paymentMethod: "credit",
+      source: "itau_email",
+      messageId: "card-dedup-2"
+    });
+    insertImportedTransaction({
+      txnDate: "2026-11-06T12:00:00.000Z",
+      description: "DEBIT SVC",
+      currencyCode: "UYU",
+      amountMinor: 390_000,
+      kind: "purchase",
+      paymentMethod: "debit",
+      source: "itau_email",
+      messageId: "card-dedup-3"
+    });
+    insertImportedTransaction({
+      txnDate: "2026-11-07T12:00:00.000Z",
+      description: "CLOUD INC",
+      currencyCode: "USD",
+      amountMinor: 10_000,
+      kind: "purchase",
+      paymentMethod: "credit",
+      source: "itau_email",
+      messageId: "card-dedup-4"
+    });
+
+    const commitments = listCommitments(true);
+    const rules = listCommitmentRules();
+    const txns = listTransactions(Number.MAX_SAFE_INTEGER);
+    const own = new Set<string>();
+
+    const cardBilledIds = detectCardBilledCommitmentIds({ commitments, rules, transactions: txns, ownDestinations: own });
+    expect(cardBilledIds.has(creditSubUyu)).toBe(true);
+    expect(cardBilledIds.has(creditSubUsd)).toBe(true);
+    expect(cardBilledIds.has(debitSubUyu)).toBe(false);
+
+    const { adjusted, deductions } = deductCardBilledCommitments({
+      month: "2026-11",
+      budgetedCommitments: listBudgetedCommitments(),
+      cardBilledIds
+    });
+
+    expect(deductions.get(cardId)).toEqual({
+      grossMinor: 3_000_000,
+      deductedMinor: 250_000,
+      netMinor: 2_750_000,
+      coveredItems: [{ id: creditSubUyu, name: "Gym Visa", amountMinor: 250_000 }]
+    });
+
+    // UYU planned = $30,000 card ceiling (including $2,500 Gym Visa) + $3,900 Debit Service = $33,900 (no double counting!)
+    // USD planned = USD 100.00 untouched because card obligation is in UYU.
+    expect(plannedExpenseByCurrency("2026-11", adjusted)).toEqual([
+      { currency: "USD", amountMinor: 10_000 },
+      { currency: "UYU", amountMinor: 3_390_000 }
+    ]);
+
+    // When credit-card auto subs exceed the card estimate, net added is 0 (total stays at the subs sum).
+    saveCommitment({
+      id: cardId,
+      name: "Pago de tarjeta",
+      paymentMode: "manual",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 100_000,
+      fxRateToBase: null,
+      dueDay: 10,
+      startDate: "2026-01-01",
+      isCardPayment: true
+    });
+    const overCovered = deductCardBilledCommitments({
+      month: "2026-11",
+      budgetedCommitments: listBudgetedCommitments(),
+      cardBilledIds
+    });
+    expect(overCovered.deductions.get(cardId)?.netMinor).toBe(0);
+    expect(plannedExpenseByCurrency("2026-11", overCovered.adjusted)).toEqual([
+      { currency: "USD", amountMinor: 10_000 },
+      { currency: "UYU", amountMinor: 640_000 } // 250k credit sub + 390k debit sub
+    ]);
+  });
+
+  it("auto-marks card payment obligations paid when an Itaú card payment notice arrives for the month", () => {
+    migrate();
+    const cat = listCategories("expense", true)[0];
+    const cardId = saveCommitment({
+      name: "Pago de tarjeta",
+      paymentMode: "manual",
+      budgetRole: "committed",
+      categoryId: cat.id,
+      currencyCode: "UYU",
+      amountMinor: 3_000_000,
+      fxRateToBase: null,
+      dueDay: 10,
+      startDate: "2026-01-01",
+      isCardPayment: true
+    });
+
+    const rows = commitmentsForMonth({
+      month: "2026-11",
+      today: "2026-11-15",
+      commitments: listCommitments(true),
+      cycles: listCommitmentCycles(),
+      rules: listCommitmentRules(),
+      links: listCommitmentPaymentLinks(),
+      transactions: [],
+      ownDestinations: new Set(),
+      cardPaidDates: ["2026-11-08T14:20:00.000Z"]
+    });
+    const cardRow = rows.find((r) => r.commitment.id === cardId)!;
+    expect(cardRow.status).toBe("paid");
+    expect(cardRow.paidAt).toBe("2026-11-08T14:20:00.000Z");
+    expect(cardRow.cardPaymentNoticeDate).toBe("2026-11-08T14:20:00.000Z");
+
+    const hist = commitmentHistory(cardRow.commitment, "2026-11", 2, {
+      cycles: [],
+      rules: [],
+      links: [],
+      transactions: [],
+      ownDestinations: new Set(),
+      cardPaidMonths: new Set(["2026-11"])
+    });
+    expect(hist.find((h) => h.month === "2026-11")?.paid).toBe(true);
+    expect(hist.find((h) => h.month === "2026-10")?.paid).toBe(false);
   });
 });
