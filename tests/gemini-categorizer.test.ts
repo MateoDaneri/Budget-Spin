@@ -209,7 +209,6 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     const cats = listCategories("expense", false);
     const groceriesId = cats.find((c) => c.name === "Groceries")!.id;
     const diningId = cats.find((c) => c.name === "Dining")!.id;
-    const otherCat = cats.find((c) => c.name.toLowerCase() === "other")!;
 
     // 1. Eligible verified Itaú purchase (should be sent to Gemini):
     insertImportedTransaction({
@@ -381,6 +380,7 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     expect(after.find((t) => t.messageId === "gem-2")?.categoryId).toBe(groceriesId);
     expect(after.find((t) => t.messageId === "gem-10")?.categoryId).toBe(groceriesId);
     // Unverified rows stay in Other:
+    const otherCat = listCategories("expense", false).find((c) => c.name.toLowerCase() === "other")!;
     expect(after.find((t) => t.messageId === "gem-3")?.categoryId).toBe(otherCat.id);
     expect(after.find((t) => t.messageId === "gem-4")?.categoryId).toBe(otherCat.id);
     // Human-edited row untouched:
