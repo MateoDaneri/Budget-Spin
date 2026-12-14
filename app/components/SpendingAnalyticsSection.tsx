@@ -14,12 +14,12 @@ import type { CurrencySpendingReport, MonthlySpendingReport } from "@/src/financ
 type Props = {
   report: MonthlySpendingReport;
   monthLabel: string;
-  prevMonth: string;
-  nextMonth: string;
-  todayMonth: string;
   currencies: Currency[];
   categories: CategoryOption[];
-  initialCurrency: string;
+  selectedCurrency: string;
+  onSelectCurrency: (code: string) => void;
+  focusedCategoryKey: string | null;
+  onFocusCategoryKey: (key: string | null) => void;
   geminiConfigured: boolean;
 };
 
@@ -42,7 +42,7 @@ function fmtCompact(amountMinor: number, currencyCode: string, currencies: Curre
   return `${sign}${prefix}${Math.round(abs)}`;
 }
 
-function catSelectionKey(categoryId: number | null): string {
+export function catSelectionKey(categoryId: number | null): string {
   return categoryId === null ? "uncat" : String(categoryId);
 }
 
@@ -53,41 +53,39 @@ function paymentBadgeLabel(method: "credit" | "debit" | "splitwise" | null): str
   return null;
 }
 
-export function SpendingWorkspace(props: Props) {
+export function SpendingAnalyticsSection(props: Props) {
   const router = useRouter();
   const { notify } = useToast();
   const [isCategorizing, startCategorize] = useTransition();
-  const availableCurrencies = props.report.reports.map((r) => r.currency);
-  const [selectedCurrency, setSelectedCurrency] = useState<string>(
-    availableCurrencies.includes(props.initialCurrency)
-      ? props.initialCurrency
-      : (availableCurrencies[0] ?? "UYU")
-  );
-  const [focusedCategoryKey, setFocusedCategoryKey] = useState<string | null>(null);
   const [onlyUncategorized, setOnlyUncategorized] = useState(false);
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
 
+  const availableCurrencies = props.report.reports.map((r) => r.currency);
   const activeReport: CurrencySpendingReport | null =
-    props.report.reports.find((r) => r.currency === selectedCurrency) ?? props.report.reports[0] ?? null;
+    props.report.reports.find((r) => r.currency === props.selectedCurrency) ?? props.report.reports[0] ?? null;
 
   const focusedCategory = useMemo(() => {
-    if (!activeReport || !focusedCategoryKey) return null;
-    const fromMonth = activeReport.categories.find((c) => catSelectionKey(c.categoryId) === focusedCategoryKey);
+    if (!activeReport || !props.focusedCategoryKey) return null;
+    const fromMonth = activeReport.categories.find(
+      (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
+    );
     if (fromMonth) return { categoryId: fromMonth.categoryId, categoryName: fromMonth.categoryName };
-    const fromTop = activeReport.topCategories.find((c) => catSelectionKey(c.categoryId) === focusedCategoryKey);
+    const fromTop = activeReport.topCategories.find(
+      (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
+    );
     if (fromTop) return { categoryId: fromTop.categoryId, categoryName: fromTop.categoryName };
     return null;
-  }, [activeReport, focusedCategoryKey]);
+  }, [activeReport, props.focusedCategoryKey]);
 
   const toggleCategoryFocus = (categoryId: number | null) => {
     const key = catSelectionKey(categoryId);
     setOnlyUncategorized(false);
-    setFocusedCategoryKey((prev) => (prev === key ? null : key));
+    props.onFocusCategoryKey(props.focusedCategoryKey === key ? null : key);
   };
 
   const handleCurrencyChange = (code: string) => {
-    setSelectedCurrency(code);
-    setFocusedCategoryKey(null);
+    props.onSelectCurrency(code);
+    props.onFocusCategoryKey(null);
     setOnlyUncategorized(false);
     setHoveredMonth(null);
   };
@@ -122,7 +120,6 @@ export function SpendingWorkspace(props: Props) {
 
   const rangeParam = props.report.monthsCount;
 
-  // Filtered itemized movements for the selected month.
   const filteredItems = useMemo(() => {
     if (!activeReport) return [];
     if (onlyUncategorized) {
@@ -130,22 +127,17 @@ export function SpendingWorkspace(props: Props) {
         (item) => item.categoryId === null || item.categoryName.trim().toLowerCase() === "other"
       );
     }
-    if (focusedCategoryKey) {
-      return activeReport.items.filter((item) => catSelectionKey(item.categoryId) === focusedCategoryKey);
+    if (props.focusedCategoryKey) {
+      return activeReport.items.filter((item) => catSelectionKey(item.categoryId) === props.focusedCategoryKey);
     }
     return activeReport.items;
-  }, [activeReport, focusedCategoryKey, onlyUncategorized]);
+  }, [activeReport, props.focusedCategoryKey, onlyUncategorized]);
 
   return (
-    <div className="ws-single">
-      <header className="ws-header">
-        <div>
-          <h1 className="ws-title">Spending</h1>
-          <p className="ws-subtitle">
-            {props.monthLabel} · Observed ledger breakdown by category ({props.report.monthsCount}-month window)
-          </p>
-        </div>
-        <div className="ws-actions">
+    <section id="spending-breakdown" aria-label="Observed spending analytics" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="section-label">
+        <span>Observed spending breakdown · {props.monthLabel}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {props.geminiConfigured && activeReport && activeReport.uncategorizedOrOtherCount > 0 ? (
             <button
               type="button"
@@ -156,76 +148,46 @@ export function SpendingWorkspace(props: Props) {
               {isCategorizing ? "Categorizing…" : "Auto-categorize with Gemini"}
             </button>
           ) : null}
-          <div className="tab-bar" role="group" aria-label="Time window">
+          <div className="tab-bar" role="group" aria-label="Analytics time window">
             <Link
-              href={`/spending?month=${props.report.month}&range=6&currency=${selectedCurrency}`}
+              href={`/?month=${props.report.month}&range=6&currency=${activeReport?.currency ?? props.selectedCurrency}#spending-breakdown`}
               className={`tab-btn ${rangeParam === 6 ? "active" : ""}`}
             >
               6m
             </Link>
             <Link
-              href={`/spending?month=${props.report.month}&range=12&currency=${selectedCurrency}`}
+              href={`/?month=${props.report.month}&range=12&currency=${activeReport?.currency ?? props.selectedCurrency}#spending-breakdown`}
               className={`tab-btn ${rangeParam === 12 ? "active" : ""}`}
             >
               12m
             </Link>
           </div>
-          <nav className="month-picker" aria-label="Choose month">
-            <Link
-              href={`/spending?month=${props.prevMonth}&range=${rangeParam}&currency=${selectedCurrency}`}
-              aria-label="Previous month"
-            >
-              ←
-            </Link>
-            <Link href={`/spending?month=${props.todayMonth}&range=${rangeParam}&currency=${selectedCurrency}`}>
-              Today
-            </Link>
-            <Link
-              href={`/spending?month=${props.nextMonth}&range=${rangeParam}&currency=${selectedCurrency}`}
-              aria-label="Next month"
-            >
-              →
-            </Link>
-          </nav>
-        </div>
-      </header>
-
-      {availableCurrencies.length > 1 ? (
-        <div className="toolbar">
-          <div className="tab-bar" role="tablist" aria-label="Currency">
-            {availableCurrencies.map((code) => (
-              <button
-                key={code}
-                type="button"
-                role="tab"
-                aria-selected={selectedCurrency === code}
-                className={`tab-btn ${selectedCurrency === code ? "active" : ""}`}
-                onClick={() => handleCurrencyChange(code)}
-              >
-                {code}
-              </button>
-            ))}
-          </div>
-          {focusedCategory || onlyUncategorized ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setFocusedCategoryKey(null);
-                setOnlyUncategorized(false);
-              }}
-            >
-              Clear filter: {onlyUncategorized ? "Other / Uncategorized" : focusedCategory?.categoryName} ✕
-            </button>
+          {availableCurrencies.length > 1 ? (
+            <div className="tab-bar" role="tablist" aria-label="Spending currency">
+              {availableCurrencies.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeReport?.currency === code}
+                  className={`tab-btn ${activeReport?.currency === code ? "active" : ""}`}
+                  onClick={() => handleCurrencyChange(code)}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
           ) : null}
         </div>
-      ) : focusedCategory || onlyUncategorized ? (
+      </div>
+
+      {focusedCategory || onlyUncategorized ? (
         <div className="toolbar">
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
-              setFocusedCategoryKey(null);
+              props.onFocusCategoryKey(null);
               setOnlyUncategorized(false);
             }}
           >
@@ -243,13 +205,15 @@ export function SpendingWorkspace(props: Props) {
       ) : (
         <>
           {/* KPI Summary Strip */}
-          <section className="kpi-grid" aria-label="Spending summary">
+          <div className="kpi-grid">
             <div className="kpi-card">
               <div className="kpi-label">
-                <span>{props.monthLabel} · Total spent</span>
+                <span>Observed spent</span>
                 <span className="mono">{activeReport.currency}</span>
               </div>
-              <div className="kpi-value">{fmt(activeReport.selectedMonthTotalMinor, activeReport.currency, props.currencies)}</div>
+              <div className="kpi-value">
+                {fmt(activeReport.selectedMonthTotalMinor, activeReport.currency, props.currencies)}
+              </div>
               <div className="subtle">{activeReport.items.length} observed movements</div>
             </div>
 
@@ -278,7 +242,9 @@ export function SpendingWorkspace(props: Props) {
 
             <div className="kpi-card">
               <div className="kpi-label">{props.report.monthsCount}-month average</div>
-              <div className="kpi-value">{fmt(activeReport.averageMonthlyMinor, activeReport.currency, props.currencies)}</div>
+              <div className="kpi-value">
+                {fmt(activeReport.averageMonthlyMinor, activeReport.currency, props.currencies)}
+              </div>
               <div className="subtle">Active months in window</div>
             </div>
 
@@ -286,7 +252,7 @@ export function SpendingWorkspace(props: Props) {
               type="button"
               className={`kpi-card kpi-card-btn ${onlyUncategorized ? "active" : ""}`}
               onClick={() => {
-                setFocusedCategoryKey(null);
+                props.onFocusCategoryKey(null);
                 setOnlyUncategorized((prev) => !prev);
               }}
             >
@@ -307,10 +273,10 @@ export function SpendingWorkspace(props: Props) {
                   : "All spending categorized"}
               </div>
             </button>
-          </section>
+          </div>
 
-          {/* Chart 1: Donut + Category Breakdown */}
-          <section className="card" aria-label="Category breakdown for selected month">
+          {/* Chart 1: Donut + Ranked Category Breakdown */}
+          <div className="card">
             <div className="card-header">
               <div>
                 <h2 className="card-title">Where your money went · {props.monthLabel}</h2>
@@ -328,13 +294,13 @@ export function SpendingWorkspace(props: Props) {
                 <CategoryDonutChart
                   report={activeReport}
                   currencies={props.currencies}
-                  focusedKey={focusedCategoryKey}
+                  focusedKey={props.focusedCategoryKey}
                   onSelect={toggleCategoryFocus}
                 />
                 <div className="spending-cat-list">
                   {activeReport.categories.map((cat) => {
                     const key = catSelectionKey(cat.categoryId);
-                    const isFocused = focusedCategoryKey === key;
+                    const isFocused = props.focusedCategoryKey === key;
                     const color = categoryColor(cat.categoryId);
                     const maxCat = Math.max(
                       ...activeReport.categories.map((entry) => Math.max(0, entry.amountMinor)),
@@ -392,11 +358,11 @@ export function SpendingWorkspace(props: Props) {
                 </div>
               </div>
             )}
-          </section>
+          </div>
 
-          {/* Chart 2 & Chart 3 side-by-side on wide screens */}
+          {/* Chart 2 & Chart 3 */}
           <div className="spending-charts-grid">
-            <section className="card" aria-label="Month over month spending by category">
+            <div className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">
@@ -406,15 +372,15 @@ export function SpendingWorkspace(props: Props) {
                   </h2>
                   <span className="subtle">
                     {focusedCategory
-                      ? "Monthly spend for the selected category (dashed line = window average)"
-                      : "Click a legend category to isolate its trend, or click a month to open it"}
+                      ? "Monthly spend for the selected category (dashed = window average)"
+                      : "Click a legend category to isolate it, or click a month bar to open it"}
                   </span>
                 </div>
                 {focusedCategory ? (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setFocusedCategoryKey(null)}
+                    onClick={() => props.onFocusCategoryKey(null)}
                   >
                     All categories
                   </button>
@@ -435,7 +401,7 @@ export function SpendingWorkspace(props: Props) {
                 <div className="spending-legend">
                   {activeReport.topCategories.map((cat) => {
                     const key = catSelectionKey(cat.categoryId);
-                    const isFocused = focusedCategoryKey === key;
+                    const isFocused = props.focusedCategoryKey === key;
                     return (
                       <button
                         key={key}
@@ -456,9 +422,9 @@ export function SpendingWorkspace(props: Props) {
                   ) : null}
                 </div>
               ) : null}
-            </section>
+            </div>
 
-            <section className="card" aria-label="Daily cumulative spending pace">
+            <div className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">Daily spending pace</h2>
@@ -466,15 +432,17 @@ export function SpendingWorkspace(props: Props) {
                 </div>
               </div>
               <DailyPaceChart report={activeReport} currencies={props.currencies} />
-            </section>
+            </div>
           </div>
 
-          {/* Bottom Grid: Top Merchants + Itemized Movements with inline recategorization */}
-          <div className="spending-bottom-grid">
-            <section className="card" aria-label="Top merchants">
+          {/* Bottom Grid: Top Merchants + Itemized Movements */}
+          <div className="spending-bottom-grid" id="spending-movements">
+            <div className="card">
               <div className="card-header">
                 <h2 className="card-title">Top merchants · {props.monthLabel}</h2>
-                <span className="subtle">Net observed</span>
+                <Link href={`/transactions?month=${props.report.month}`} className="subtle">
+                  Activity →
+                </Link>
               </div>
               {activeReport.topMerchants.length === 0 ? (
                 <p className="muted" style={{ margin: 0 }}>
@@ -485,7 +453,12 @@ export function SpendingWorkspace(props: Props) {
                   {activeReport.topMerchants.map((merchant) => {
                     const badge = paymentBadgeLabel(merchant.paymentMethod);
                     return (
-                      <div className="list-row" key={merchant.key} style={{ cursor: "default" }}>
+                      <Link
+                        className="list-row"
+                        key={merchant.key}
+                        href={`/transactions?q=${encodeURIComponent(merchant.description)}`}
+                        title={`Search ${merchant.description} in Activity`}
+                      >
                         <div className="list-row-main">
                           <div className="list-row-title">{merchant.description}</div>
                           <div className="list-row-meta">
@@ -498,14 +471,14 @@ export function SpendingWorkspace(props: Props) {
                         <div className="list-row-amount">
                           {fmt(merchant.amountMinor, activeReport.currency, props.currencies)}
                         </div>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>
               )}
-            </section>
+            </div>
 
-            <section className="card" aria-label="Itemized movements">
+            <div className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">
@@ -513,7 +486,7 @@ export function SpendingWorkspace(props: Props) {
                       ? "Other / Uncategorized movements"
                       : focusedCategory
                         ? `${focusedCategory.categoryName} movements`
-                        : `All movements · ${props.monthLabel}`}
+                        : `All observed movements · ${props.monthLabel}`}
                   </h2>
                   <span className="subtle">
                     {filteredItems.length} item{filteredItems.length === 1 ? "" : "s"} · click any category pill to recategorize live
@@ -534,7 +507,16 @@ export function SpendingWorkspace(props: Props) {
                     return (
                       <div className="list-row" key={item.key} style={{ cursor: "default" }}>
                         <div className="list-row-main">
-                          <div className="list-row-title">{item.description}</div>
+                          <Link
+                            href={
+                              item.source === "splitwise"
+                                ? `/transactions?tab=splitwise&month=${props.report.month}`
+                                : `/transactions?q=${encodeURIComponent(item.description)}`
+                            }
+                            className="list-row-title"
+                          >
+                            {item.description}
+                          </Link>
                           <div className="list-row-meta">
                             <span className="mono">{item.date}</span>
                             {badge ? <span className="badge badge-neutral">{badge}</span> : null}
@@ -561,11 +543,11 @@ export function SpendingWorkspace(props: Props) {
                   })}
                 </div>
               )}
-            </section>
+            </div>
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -738,12 +720,12 @@ function MonthlyStackedChart({
           const x = xCenter - barW / 2;
           const isSelected = pt.month === selectedMonth;
           const isHovered = pt.month === hoveredMonth;
+          const targetHref = `/?month=${pt.month}&range=${rangeParam}&currency=${report.currency}#spending-breakdown`;
 
           if (focusedKey) {
             const val = valuesPerMonth.at(idx) ?? 0;
             const h = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
             const y = padT + plotH - h;
-            const targetHref = `/spending?month=${pt.month}&range=${rangeParam}&currency=${report.currency}`;
             return (
               <g
                 key={pt.month}
@@ -799,7 +781,6 @@ function MonthlyStackedChart({
             });
           }
 
-          const targetHref = `/spending?month=${pt.month}&range=${rangeParam}&currency=${report.currency}`;
           return (
             <g
               key={pt.month}
@@ -880,10 +861,7 @@ function DailyPaceChart({
   const plotW = chartW - padL - padR;
   const plotH = chartH - padT - padB;
 
-  const maxVal = Math.max(
-    ...points.flatMap((p) => [p.cumulativeMinor, p.prevCumulativeMinor]),
-    1
-  );
+  const maxVal = Math.max(...points.flatMap((p) => [p.cumulativeMinor, p.prevCumulativeMinor]), 1);
   const totalDays = Math.max(points.length, 1);
 
   const xForDay = (day: number) => padL + ((day - 1) / Math.max(totalDays - 1, 1)) * plotW;
@@ -925,13 +903,7 @@ function DailyPaceChart({
         })}
 
         {prevPath ? (
-          <path
-            d={prevPath}
-            fill="none"
-            stroke="var(--text-3)"
-            strokeWidth="1.6"
-            strokeDasharray="4 4"
-          />
+          <path d={prevPath} fill="none" stroke="var(--text-3)" strokeWidth="1.6" strokeDasharray="4 4" />
         ) : null}
 
         {areaPath ? <path d={areaPath} fill="var(--accent)" opacity="0.12" /> : null}

@@ -70,6 +70,7 @@ export type ActivityRejectedPair = {
 type Props = {
   tab: ActivityTab;
   initialFilter: BankFilter;
+  initialQuery?: string;
   month: string;
   monthLabel: string;
   currencies: Currency[];
@@ -93,7 +94,7 @@ export function ActivityWorkspace(props: Props) {
   const [isPending, startTransition] = useTransition();
 
   const [filter, setFilter] = useState<BankFilter>(props.initialFilter);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(props.initialQuery ?? "");
   const [selectedTxnId, setSelectedTxnId] = useState<number | null>(props.transactions[0]?.txn.id ?? null);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 

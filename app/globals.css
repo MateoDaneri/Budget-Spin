@@ -1333,7 +1333,7 @@ button {
 
   .mobile-nav-list {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     height: var(--mobile-nav-h);
     margin: 0;
     padding: 0 4px;
@@ -1585,5 +1585,156 @@ button {
 
   .spending-split {
     grid-template-columns: 1fr;
+  }
+
+  .inspector-desktop-header,
+  .inspector-expand-bar {
+    display: none;
+  }
+}
+
+/* ---------- Collapsible Left Sidebar & Right Inspector ---------- */
+
+.sidebar-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sidebar-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-collapse-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.app-layout.sidebar-collapsed {
+  grid-template-columns: 58px minmax(0, 1fr);
+}
+
+.app-layout.sidebar-collapsed .brand-text,
+.app-layout.sidebar-collapsed .nav-item-label,
+.app-layout.sidebar-collapsed .theme-toggle span,
+.app-layout.sidebar-collapsed .sidebar-logout span {
+  display: none;
+}
+
+.app-layout.sidebar-collapsed .sidebar {
+  align-items: center;
+  padding: 12px 6px;
+}
+
+.app-layout.sidebar-collapsed .sidebar-top-row {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-layout.sidebar-collapsed .sidebar-brand,
+.app-layout.sidebar-collapsed .nav-item,
+.app-layout.sidebar-collapsed .theme-toggle,
+.app-layout.sidebar-collapsed .sidebar-logout {
+  justify-content: center;
+  padding: 8px;
+}
+
+.app-layout.sidebar-collapsed .nav-item {
+  position: relative;
+}
+
+.app-layout.sidebar-collapsed .nav-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 4px;
+  font-size: 9px;
+}
+
+.inspector-desktop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.inspector-expand-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -6px;
+}
+
+.split-workspace.inspector-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.split-workspace.inspector-collapsed .split-inspector:not(.mobile-open) {
+  display: none;
+}
+
+/* ---------- Interactive Cards & Clickable Plan Bars ---------- */
+
+.kpi-card-link {
+  display: flex;
+  flex-direction: column;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.kpi-card-link:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+
+.bar-row-btn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  color: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.bar-row-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+.bar-row-btn.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.bar-row-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 679px) {
+  .app-layout.sidebar-collapsed {
+    display: block;
+  }
+
+  .inspector-desktop-header,
+  .inspector-expand-bar {
+    display: none;
   }
 }

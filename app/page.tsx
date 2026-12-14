@@ -4,8 +4,10 @@ import {
   type OverviewCategoryMix,
   type OverviewCurrencyCard,
   type OverviewPlanBar,
+  type OverviewPlanCurrencyBreakdown,
   type OverviewTrendPoint
 } from "@/app/components/OverviewWorkspace";
+import { isGeminiConfigured } from "@/src/categorize/gemini";
 import {
   listBudgetedCommitments,
   listCommitmentCycles,
@@ -21,6 +23,7 @@ import {
   listBalanceAdjustments,
   listCardPayments,
   listCardStatements,
+  listCategories,
   listContacts,
   listCurrencies,
   listIncomeItems,
@@ -40,21 +43,27 @@ import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/financ
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
 import { comparePlanWithObserved, plannedExpenseByCurrency } from "@/src/finance/plan-vs-actual";
+import { countOccurrencesInMonth } from "@/src/finance/recurrence";
+import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
 import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
 
 type Props = {
-  searchParams?: { month?: string } | Promise<{ month?: string }>;
+  searchParams?:
+    | { month?: string; range?: string; currency?: string }
+    | Promise<{ month?: string; range?: string; currency?: string }>;
 };
 
 export default async function DashboardPage({ searchParams }: Props) {
   const params = searchParams ? await searchParams : {};
   const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : currentMonthKey();
+  const monthsCount = params.range === "12" ? 12 : 6;
   const today = dateOnly(new Date());
 
   const currencies = listCurrencies();
   const baseCurrency = getBaseCurrency();
+  const expenseCategories = listCategories("expense", true).map((c) => ({ id: c.id, name: c.name }));
   const displayMoneyContext = await getDisplayMoneyContext(currencies);
   const incomes = listIncomeItems();
   const budgetedCommitments = listBudgetedCommitments();
@@ -75,11 +84,11 @@ export default async function DashboardPage({ searchParams }: Props) {
     transactions,
     ownDestinations
   });
-  const adjustedMonthCommitments = deductCardBilledCommitments({
+  const { adjusted: adjustedMonthCommitments, deductions: monthDeductions } = deductCardBilledCommitments({
     month,
     budgetedCommitments,
     cardBilledIds
-  }).adjusted;
+  });
 
   const metrics = calculateMonthMetrics({
     month,
@@ -211,6 +220,60 @@ export default async function DashboardPage({ searchParams }: Props) {
     observedPercent: c.observedPercent
   }));
 
+  const planBreakdowns: OverviewPlanCurrencyBreakdown[] = planComparison.map((c) => {
+    const items = budgetedCommitments
+      .filter((item) => item.currencyCode === c.currency)
+      .flatMap((item) => {
+        const occ = countOccurrencesInMonth({ ...item, month });
+        if (occ === 0) return [];
+        const grossMinor = occ * item.amountMinor;
+        const deduction = monthDeductions.get(item.id);
+        const netMinor = deduction ? deduction.netMinor : grossMinor;
+        return [
+          {
+            id: item.id,
+            name: item.description,
+            categoryName: item.categoryName,
+            isOptional: item.isOptional,
+            isCardPayment: Boolean(item.isCardPayment),
+            isCardBilled: cardBilledIds.has(item.id),
+            grossFormatted: showAmount(c.currency, grossMinor),
+            deductedFormatted: deduction ? showAmount(c.currency, deduction.deductedMinor) : null,
+            netFormatted: showAmount(c.currency, netMinor),
+            netMinor
+          }
+        ];
+      })
+      .sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
+
+    return {
+      currency: c.currency,
+      status: c.status,
+      plannedFormatted: c.plannedMinor !== null ? showAmount(c.currency, c.plannedMinor) : null,
+      observedFormatted: showAmount(c.currency, c.observedMinor),
+      differenceFormatted: c.differenceMinor !== null ? showAmount(c.currency, Math.abs(c.differenceMinor)) : null,
+      plannedItems: items
+    };
+  });
+
+  const spendingReport = buildMonthlySpendingReport({
+    month,
+    monthsCount,
+    baseCurrencyCode: baseCurrency.code,
+    transactions,
+    sharedExpenses: shared,
+    categories: expenseCategories,
+    minorUnits,
+    exclusions,
+    confirmations
+  });
+
+  const requestedCurrency = params.currency?.trim().toUpperCase();
+  const initialSpendingCurrency =
+    requestedCurrency && spendingReport.reports.some((r) => r.currency === requestedCurrency)
+      ? requestedCurrency
+      : (spendingReport.reports[0]?.currency ?? baseCurrency.code);
+
   const trendMetrics = trailingMonths(month, 6).map((m) =>
     calculateMonthMetrics({
       month: m,
@@ -290,6 +353,12 @@ export default async function DashboardPage({ searchParams }: Props) {
       currencyCards={currencyCards}
       attention={attention}
       planBars={planBars}
+      planBreakdowns={planBreakdowns}
+      spendingReport={spendingReport}
+      currencies={currencies}
+      expenseCategories={expenseCategories}
+      initialSpendingCurrency={initialSpendingCurrency}
+      geminiConfigured={isGeminiConfigured()}
       trend={trend}
       categoryMix={categoryMix}
       incomeSummary={formatDisplayMoneyFromBase({

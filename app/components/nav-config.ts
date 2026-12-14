@@ -1,4 +1,4 @@
-export type NavIconKey = "overview" | "spending" | "commitments" | "activity" | "plans" | "settings";
+export type NavIconKey = "overview" | "commitments" | "activity" | "plans" | "settings";
 
 export type NavLinkConfig = {
   href: string;
@@ -9,7 +9,6 @@ export type NavLinkConfig = {
 
 export const navLinks: NavLinkConfig[] = [
   { href: "/", label: "Overview", mobileLabel: "Overview", icon: "overview" },
-  { href: "/spending", label: "Spending", mobileLabel: "Spend", icon: "spending" },
   { href: "/commitments", label: "Commitments", mobileLabel: "Commit", icon: "commitments" },
   { href: "/transactions", label: "Activity", mobileLabel: "Activity", icon: "activity" },
   { href: "/plans", label: "Plans", mobileLabel: "Plans", icon: "plans" },
