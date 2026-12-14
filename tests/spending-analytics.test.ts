@@ -24,7 +24,6 @@ function makeTxn(overrides: Partial<Transaction> & { id: number; txnDate: string
     userId: "u1",
     currencyCode: "UYU",
     categoryId: 8,
-    categoryName: "Other",
     kind: "purchase",
     cardNetwork: "Visa",
     cardLast4: "1234",
@@ -52,7 +51,6 @@ function makeShared(overrides: Partial<SavedSplitwiseExpense> & { id: number; da
     payment: false,
     deleted: false,
     categoryId: 2,
-    categoryName: "Dining",
     ...overrides
   };
 }
