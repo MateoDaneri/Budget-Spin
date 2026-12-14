@@ -37,7 +37,7 @@ characters** (`YYYY-MM`) of the stored timestamp.
 
 | Source | Included | Excluded before any matching |
 |---|---|---|
-| Bank notices (`transactions`) | `kind = purchase`, amount > 0, not `discarded`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase. A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | transfers (`transfer_out`/`transfer_in`), notices discarded on `/transactions`, zero amounts |
+| Bank notices (`transactions`) | `kind = purchase`, amount > 0, not `discarded`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase; an outgoing transfer (`transfer_out`) **explicitly linked to a commitment** in `commitment_payment_links` counts on its date (never enters Splitwise pairing). A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | unlinked transfers (`transfer_out` without a commitment link, and all `transfer_in`), notices discarded on `/transactions`, zero amounts |
 | Splitwise (`splitwise_imports`, current account only) | expenses that are not payments and not deleted | payments (settlements) and deleted records |
 
 **Imported notices count immediately.** A bank notice is imported directly as `confirmed` (no manual confirmation step) and stays in the estimate unless someone discards it on `/transactions` (which can be restored).
@@ -222,8 +222,12 @@ Bank notices are managed separately on `/transactions` (discard or restore).
   `/transactions`, because imported notices count immediately (section 2) and
   the sender check is in observation mode. Unverified sender labels on
   `/transactions` are the cue to inspect and discard if needed.
-- **Transfers do not count** in the net or the balance. Money sent by bank
-  transfer must be entered as an adjustment until bill payments are modelled.
+- **Unlinked transfers do not count** in the net or the balance (so transfers to
+  own accounts or friend reimbursements are never miscounted as expenses). Once
+  an outgoing transfer (`transfer_out`) is explicitly linked to a commitment in
+  `commitment_payment_links`, it enters observed spending, real net, and
+  running balance on its date. Any other bank transfer must still be entered as
+  an adjustment.
 
 ## 9. Real net and balance
 

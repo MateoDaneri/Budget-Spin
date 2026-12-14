@@ -49,7 +49,7 @@ export type MerchantSpendSummary = {
   categoryName: string;
   amountMinor: number;
   count: number;
-  paymentMethod: "credit" | "debit" | "splitwise" | null;
+  paymentMethod: "credit" | "debit" | "transfer" | "splitwise" | null;
 };
 
 export type SpendingContributionItem = {
@@ -61,7 +61,7 @@ export type SpendingContributionItem = {
   categoryId: number | null;
   categoryName: string;
   amountMinor: number;
-  paymentMethod: "credit" | "debit" | "splitwise" | null;
+  paymentMethod: "credit" | "debit" | "transfer" | "splitwise" | null;
   isRefund: boolean;
   isPaired: boolean;
 };
@@ -130,6 +130,7 @@ export function buildMonthlySpendingReport(input: {
   minorUnits: ReadonlyMap<string, number>;
   exclusions: readonly PairRef[];
   confirmations: readonly PairRef[];
+  linkedTransferIds?: ReadonlySet<number>;
 }): MonthlySpendingReport {
   const monthsCount = Math.max(2, Math.min(12, Math.trunc(input.monthsCount)));
   const windowMonths = trailingMonths(input.month, monthsCount);
@@ -150,7 +151,8 @@ export function buildMonthlySpendingReport(input: {
       [...input.sharedExpenses],
       input.minorUnits,
       [...input.exclusions],
-      [...input.confirmations]
+      [...input.confirmations],
+      input.linkedTransferIds
     );
     actualByMonth.set(m, actual);
     for (const total of actual.totals) {
@@ -349,7 +351,11 @@ export function buildMonthlySpendingReport(input: {
       const shared = c.source === "splitwise" ? sharedById.get(c.refId) : undefined;
       const description = txn?.description ?? shared?.description ?? "Movement";
       const paymentMethod: SpendingContributionItem["paymentMethod"] =
-        c.source === "splitwise" ? "splitwise" : (txn?.paymentMethod ?? null);
+        c.source === "splitwise"
+          ? "splitwise"
+          : txn?.kind === "transfer_out"
+            ? "transfer"
+            : (txn?.paymentMethod ?? null);
       const isRefund = Boolean(txn?.isRefund) || c.amountMinor < 0;
       const isPaired = c.source === "bank" && pairedBankIds.has(c.refId);
 

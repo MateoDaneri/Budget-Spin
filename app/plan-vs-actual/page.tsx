@@ -9,6 +9,7 @@ import {
 import {
   getBaseCurrency,
   listCardPayments,
+  listCardStatements,
   listCategories,
   listContacts,
   listCurrencies,
@@ -48,6 +49,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
   const budgetedCommitments = listBudgetedCommitments();
   const allCommitments = listCommitments(true);
   const commitmentRules = listCommitmentRules();
+  const commitmentLinks = listCommitmentPaymentLinks();
+  const linkedTransferIds = new Set(commitmentLinks.map((l) => l.transactionId));
   const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
 
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
@@ -63,16 +66,25 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     ownDestinations
   });
 
-  const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations);
+  const actual = calculateActualMonth(
+    month,
+    transactions,
+    shared,
+    minorUnits,
+    exclusions,
+    confirmations,
+    linkedTransferIds
+  );
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
+  const cardStatements = listCardStatements();
   const commitmentRows = commitmentsForMonth({
     month,
     today,
     commitments: allCommitments,
     cycles: listCommitmentCycles(),
     rules: commitmentRules,
-    links: listCommitmentPaymentLinks(),
+    links: commitmentLinks,
     transactions,
     ownDestinations,
     categorySpendByCurrency: categorySpend,
@@ -87,7 +99,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     actual,
     transactions,
     shared,
-    categories: allExpenseCategories.map((c) => ({ id: c.id, name: c.name }))
+    categories: allExpenseCategories.map((c) => ({ id: c.id, name: c.name })),
+    cardStatements
   });
 
   const requestedCurrency =
@@ -108,10 +121,10 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     typeof params.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.day) && params.day.startsWith(month)
       ? params.day
       : null;
-  const validMethods = new Set(["credit", "debit", "splitwise"]);
+  const validMethods = new Set(["credit", "debit", "transfer", "splitwise"]);
   const initialMethod =
     typeof params.method === "string" && validMethods.has(params.method)
-      ? (params.method as "credit" | "debit" | "splitwise")
+      ? (params.method as "credit" | "debit" | "transfer" | "splitwise")
       : "all";
 
   return (

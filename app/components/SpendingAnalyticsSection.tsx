@@ -47,9 +47,10 @@ export function catSelectionKey(categoryId: number | null): string {
   return categoryId === null ? "uncat" : String(categoryId);
 }
 
-function paymentBadgeLabel(method: "credit" | "debit" | "splitwise" | null): string | null {
+function paymentBadgeLabel(method: "credit" | "debit" | "transfer" | "splitwise" | null): string | null {
   if (method === "credit") return "Credit";
   if (method === "debit") return "Debit";
+  if (method === "transfer") return "Transfer";
   if (method === "splitwise") return "Splitwise";
   return null;
 }

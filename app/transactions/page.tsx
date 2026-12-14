@@ -16,6 +16,7 @@ import {
   listCommitmentRules,
   listCommitments
 } from "@/src/db/commitments";
+import { listCommitmentPaymentLinks } from "@/src/db/commitments";
 import {
   getBaseCurrency,
   listCategories,
@@ -133,7 +134,8 @@ export default async function TransactionsPage({ searchParams }: Props) {
     const minorUnits = new Map(currencies.map((c) => [c.code, c.minorUnit]));
     const exclusions = listPairExclusions();
     const confirmations = listPairConfirmations();
-    const actual = calculateActualMonth(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations);
+    const linkedTransferIds = new Set(listCommitmentPaymentLinks().map((l) => l.transactionId));
+    const actual = calculateActualMonth(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations, linkedTransferIds);
 
     suggestions = suggestPairs(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations).map((s) => ({
       bankId: s.bankId,

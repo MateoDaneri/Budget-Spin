@@ -21,13 +21,13 @@ type Props = {
   initialBucketId: string | null;
   initialCategoryKey: string | null;
   initialDay: string | null;
-  initialMethod: "all" | "credit" | "debit" | "splitwise";
+  initialMethod: "all" | "credit" | "debit" | "transfer" | "splitwise";
   currencies: Currency[];
   categories: CategoryOption[];
   breakdowns: PlanVsActualCurrencyBreakdown[];
 };
 
-type MethodFilter = "all" | "credit" | "debit" | "splitwise";
+type MethodFilter = "all" | "credit" | "debit" | "transfer" | "splitwise";
 type SortMode = "largest" | "newest";
 
 function fmt(amountMinor: number, code: string, currencies: Currency[]): string {
@@ -41,13 +41,22 @@ function fmtSigned(amountMinor: number, code: string, currencies: Currency[]): s
   return `${sign}${fmt(Math.abs(amountMinor), code, currencies)}`;
 }
 
+function shortMonthDay(iso: string | null): string | null {
+  if (!iso || iso.length < 10) return null;
+  return iso.slice(5, 10);
+}
+
 function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; className: string } {
   if (bucket.kind === "unplanned") {
     return { label: "Unplanned", className: "badge-warn" };
   }
+  if (bucket.kind === "unbudgeted") {
+    const md = shortMonthDay(bucket.paidAt);
+    return { label: md ? `Not in plan · Paid ${md}` : "Not in plan", className: "badge-warn" };
+  }
   if (bucket.kind === "card_pool") {
     if (bucket.deltaMinor > 0) return { label: "Over estimate", className: "badge-danger" };
-    if (bucket.isPaid) return { label: "Paid", className: "badge-ok" };
+    if (bucket.isPaid) return { label: "Statement paid", className: "badge-ok" };
     return { label: "Within estimate", className: "badge-ok" };
   }
   if (bucket.kind === "budget_only") {
@@ -55,7 +64,8 @@ function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; classN
     return { label: "Within budget", className: "badge-ok" };
   }
   if (bucket.isPaid) {
-    return { label: bucket.paidAt ? `Paid ${bucket.paidAt.slice(5)}` : "Paid", className: "badge-ok" };
+    const md = shortMonthDay(bucket.paidAt);
+    return { label: md ? `Paid ${md}` : "Paid", className: "badge-ok" };
   }
   if (bucket.observedMinor > 0) {
     if (bucket.deltaMinor > 0) return { label: "Price up", className: "badge-warn" };
@@ -67,9 +77,10 @@ function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; classN
   return { label: "Pending", className: "badge-neutral" };
 }
 
-function methodLabel(method: "credit" | "debit" | "splitwise" | null): string | null {
+function methodLabel(method: "credit" | "debit" | "transfer" | "splitwise" | null): string | null {
   if (method === "credit") return "Credit";
   if (method === "debit") return "Debit";
+  if (method === "transfer") return "Transfer";
   if (method === "splitwise") return "Splitwise";
   return null;
 }
@@ -227,8 +238,8 @@ export function PlanVsActualWorkspace(props: Props) {
                 {active.hasPlan ? fmt(active.plannedTotalMinor, active.currency, props.currencies) : "—"}
               </div>
               <div className="subtle">
-                {active.buckets.filter((b) => b.kind !== "unplanned").length} planned bucket
-                {active.buckets.filter((b) => b.kind !== "unplanned").length === 1 ? "" : "s"}
+                {active.buckets.filter((b) => b.kind !== "unplanned" && b.kind !== "unbudgeted").length} planned bucket
+                {active.buckets.filter((b) => b.kind !== "unplanned" && b.kind !== "unbudgeted").length === 1 ? "" : "s"}
               </div>
             </div>
 
@@ -392,11 +403,26 @@ export function PlanVsActualWorkspace(props: Props) {
                           <div className="subtle" style={{ fontSize: 11.5 }}>
                             {bucket.subtitle}
                             {bucket.kind === "manual" && bucket.isPaid && bucket.observedMinor === 0
-                              ? " · Paid outside card purchases"
+                              ? " · Marked paid without a linked transaction"
                               : ""}
                           </div>
-                          {bucket.subItems.length > 0 ? (
+                          {bucket.subItems.length > 0 || bucket.statementDueMinor !== null ? (
                             <div className="pva-subitems">
+                              {bucket.statementDueMinor !== null ? (
+                                <Link
+                                  href={`/commitments?tab=due&month=${props.month}#visa-statements-title`}
+                                  className="pva-subchip"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Previous billing cycle statement total (informational — not double-counted in Observed)"
+                                >
+                                  <span>
+                                    Statement due {shortMonthDay(bucket.statementDueDate) ?? props.month}
+                                  </span>
+                                  <span className="mono">
+                                    {fmt(bucket.statementDueMinor, active.currency, props.currencies)} (prior cycle)
+                                  </span>
+                                </Link>
+                              ) : null}
                               {bucket.subItems.map((sub) => (
                                 <Link
                                   key={sub.commitmentId}
@@ -508,6 +534,7 @@ export function PlanVsActualWorkspace(props: Props) {
                       ["all", "All"],
                       ["credit", "Credit"],
                       ["debit", "Debit"],
+                      ["transfer", "Transfer"],
                       ["splitwise", "Splitwise"]
                     ] as const
                   ).map(([key, label]) => (
@@ -613,7 +640,9 @@ export function PlanVsActualWorkspace(props: Props) {
                           {badge ? <span className="badge badge-neutral">{badge}</span> : null}
                           <span
                             className={`badge ${
-                              m.bucketKind === "unplanned" ? "badge-warn" : "badge-neutral"
+                              m.bucketKind === "unplanned" || m.bucketKind === "unbudgeted"
+                                ? "badge-warn"
+                                : "badge-neutral"
                             }`}
                           >
                             {m.bucketLabel}

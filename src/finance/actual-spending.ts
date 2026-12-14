@@ -72,6 +72,10 @@ function converter(minorUnits: ReadonlyMap<string, number>): ToMinor { return (v
 function inMonthPurchase(month: string, b: Bank): boolean { return b.kind === "purchase" && !b.isRefund && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month); }
 /** A reversed purchase subtracts its amount on its own date; it never takes part in Splitwise pairing. */
 function inMonthRefund(month: string, b: Bank): boolean { return b.kind === "purchase" && b.isRefund === true && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month); }
+/** An outgoing transfer explicitly linked to a commitment in commitment_payment_links counts as observed spending, never enters Splitwise pairing. */
+function inMonthLinkedTransfer(month: string, b: Bank, linkedTransferIds: ReadonlySet<number>): boolean {
+  return b.kind === "transfer_out" && !b.isRefund && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month) && linkedTransferIds.has(b.id);
+}
 function inMonthExpense(month: string, s: Shared): boolean { return !s.deleted && !s.payment && s.date.startsWith(month); }
 function listed(entries: readonly PairRef[], b: Bank, s: Shared): boolean { return entries.some((entry) => entry.bankId === b.id && entry.splitwiseId === s.id); }
 /** Same currency and the user's paid share equals the bank amount (> 0). */
@@ -91,7 +95,15 @@ function pairedShare(b: Bank, s: Shared, toMinor: ToMinor): number | null {
  * Payments, deletions, unsupported currencies, negative/refund-like values and unclear self-paid
  * shares stay outside totals. The displayed totals are provisional, not an inferred cash balance.
  */
-export function calculateActualMonth(month: string, bank: Bank[], shared: Shared[], minorUnits: ReadonlyMap<string, number>, exclusions: PairRef[] = [], confirmations: PairRef[] = []): ActualMonth {
+export function calculateActualMonth(
+  month: string,
+  bank: Bank[],
+  shared: Shared[],
+  minorUnits: ReadonlyMap<string, number>,
+  exclusions: PairRef[] = [],
+  confirmations: PairRef[] = [],
+  linkedTransferIds: ReadonlySet<number> = new Set()
+): ActualMonth {
   assertMonth(month);
   const toMinor = converter(minorUnits);
   const purchases = bank.filter((x) => inMonthPurchase(month, x));
@@ -146,6 +158,9 @@ export function calculateActualMonth(month: string, bank: Bank[], shared: Shared
     else if (owed > 0 || paid > 0) ambiguous++;
   }
   for (const r of bank.filter((x) => inMonthRefund(month, x))) fromBank(r, -r.amountMinor);
+  if (linkedTransferIds.size > 0) {
+    for (const t of bank.filter((x) => inMonthLinkedTransfer(month, x, linkedTransferIds))) fromBank(t, t.amountMinor);
+  }
   contributions.sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source) || a.refId - b.refId);
   return { totals: totalsOf(contributions), contributions, matched, ambiguous, omitted, pairs };
 }
