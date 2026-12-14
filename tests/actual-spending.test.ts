@@ -75,3 +75,30 @@ describe("refunds", () => {
     expect(compute([bank(1, { amountMinor: 1000, isRefund: true, status: "discarded" })], []).totals).toEqual([]);
   });
 });
+
+describe("linked commitment transfers", () => {
+  it("counts an outgoing transfer explicitly linked to a commitment without entering Splitwise pairing", () => {
+    const linkedTransfer = bank(10, { kind: "transfer_out", description: "Parking Transfer", amountMinor: 3900_00 });
+    const unlinkedTransfer = bank(11, { kind: "transfer_out", description: "Own Account Transfer", amountMinor: 5000_00 });
+    const incomingTransfer = bank(12, { kind: "transfer_in", description: "Salary", amountMinor: 9000_00 });
+    const discardedLinked = bank(13, { kind: "transfer_out", description: "Old", amountMinor: 1000_00, status: "discarded" });
+
+    const result = checked(
+      calculateActualMonth(
+        "2026-11",
+        [linkedTransfer, unlinkedTransfer, incomingTransfer, discardedLinked],
+        [shared(20, { description: "Parking Transfer", paid: "3900.00", owed: "1950.00", total: "3900.00" })],
+        units,
+        [],
+        [],
+        new Set([10, 12, 13])
+      )
+    );
+
+    expect(result.totals).toEqual([{ currency: "UYU", amountMinor: 3900_00 }]);
+    expect(result.contributions).toEqual([
+      { date: "2026-11-05", currency: "UYU", amountMinor: 3900_00, source: "bank", refId: 10 }
+    ]);
+    expect(result.pairs).toEqual([]);
+  });
+});

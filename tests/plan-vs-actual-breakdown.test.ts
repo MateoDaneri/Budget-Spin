@@ -335,4 +335,115 @@ describe("buildPlanVsActualBreakdowns", () => {
     const unplanned = uyu.buckets.find((b) => b.id === "unplanned")!;
     expect(unplanned.observedMinor).toBe(2_000_00);
   });
+
+  it("counts linked transfer_out obligations, separates linked not_budgeted commitments by name, and attaches informational card statements", () => {
+    const month = "2026-12";
+    const cardCommitment = makeCommitment({
+      id: 39,
+      name: "Crédito Itaú",
+      paymentMode: "manual",
+      amountMinor: 30_000_00,
+      isCardPayment: true,
+      categoryId: 2,
+      categoryName: "Vida"
+    });
+    const parkingCommitment = makeCommitment({
+      id: 41,
+      name: "Estacionamiento",
+      paymentMode: "manual",
+      amountMinor: 3_900_00,
+      categoryId: 3,
+      categoryName: "Auto"
+    });
+    const rentNotBudgeted = makeCommitment({
+      id: 2,
+      name: "Alquiler",
+      paymentMode: "manual",
+      budgetRole: "not_budgeted",
+      amountMinor: 27_500_00,
+      categoryId: 6,
+      categoryName: "Housing"
+    });
+
+    const commitments = [cardCommitment, parkingCommitment, rentNotBudgeted];
+    // Only committed/optional enter budgetedCommitments:
+    const budgetedCommitments = [cardCommitment, parkingCommitment].map(toBudgeted);
+
+    const transactions: Transaction[] = [
+      makeTxn({ id: 907, txnDate: "2026-12-10", description: "Transfer Estac", amountMinor: 3_900_00, kind: "transfer_out", paymentMethod: null, categoryId: 3 }),
+      makeTxn({ id: 918, txnDate: "2026-12-12", description: "Alquiler Recibo", amountMinor: 27_500_00, kind: "purchase", source: "itau_receipt", paymentMethod: null, categoryId: 6 }),
+      makeTxn({ id: 890, txnDate: "2026-12-02", description: "Compra Tarjeta", amountMinor: 16_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
+      makeTxn({ id: 895, txnDate: "2026-12-03", description: "Panaderia", amountMinor: 800_00, kind: "purchase", paymentMethod: "debit", categoryId: 10 })
+    ];
+
+    const links = [
+      { commitmentId: 41, month, transactionId: 907, linkSource: "profile" as const, ruleId: 1, linkedAt: "2026-12-14T17:36:46.217Z" },
+      { commitmentId: 2, month, transactionId: 918, linkSource: "receipt" as const, ruleId: null, linkedAt: "2026-12-12T12:00:00.000Z" }
+    ];
+    const linkedTransferIds = new Set(links.map((l) => l.transactionId));
+
+    const actual = calculateActualMonth(month, transactions, [], MINOR_UNITS, [], [], linkedTransferIds);
+    const commitmentRows = commitmentsForMonth({
+      month,
+      today: "2026-12-14",
+      commitments,
+      cycles: [
+        { commitmentId: 41, month, paidAt: "2026-12-14T17:36:46.217Z" },
+        { commitmentId: 2, month, paidAt: "2026-12-12T12:00:00.000Z" }
+      ],
+      rules: [],
+      links,
+      transactions,
+      ownDestinations: new Set(),
+      cardPaidDates: ["2026-12-14"]
+    });
+
+    const [uyu] = buildPlanVsActualBreakdowns({
+      month,
+      budgetedCommitments,
+      cardBilledIds: new Set(),
+      commitmentRows,
+      actual,
+      transactions,
+      shared: [],
+      categories: [
+        { id: 3, name: "Auto" },
+        { id: 6, name: "Housing" },
+        { id: 10, name: "Other" }
+      ],
+      cardStatements: [
+        { dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 }
+      ]
+    });
+
+    // Exact 1:1 totals reconciliation:
+    expect(uyu.plannedTotalMinor).toBe(33_900_00);
+    expect(uyu.observedTotalMinor).toBe(3_900_00 + 27_500_00 + 16_000_00 + 800_00);
+    expect(uyu.buckets.reduce((s, b) => s + b.plannedMinor, 0)).toBe(uyu.plannedTotalMinor);
+    expect(uyu.buckets.reduce((s, b) => s + b.observedMinor, 0)).toBe(uyu.observedTotalMinor);
+
+    // Estacionamiento linked transfer counts in Observed with $0 variance:
+    const parking = uyu.buckets.find((b) => b.id === "commitment-41")!;
+    expect(parking.observedMinor).toBe(3_900_00);
+    expect(parking.deltaMinor).toBe(0);
+    expect(uyu.movements.find((m) => m.refId === 907)?.paymentMethod).toBe("transfer");
+
+    // Not-budgeted Alquiler appears as its own named bucket instead of anonymous Unplanned:
+    const alquiler = uyu.buckets.find((b) => b.id === "unbudgeted-2")!;
+    expect(alquiler.kind).toBe("unbudgeted");
+    expect(alquiler.name).toBe("Alquiler");
+    expect(alquiler.plannedMinor).toBe(0);
+    expect(alquiler.observedMinor).toBe(27_500_00);
+
+    // Unplanned contains ONLY the $800 debit purchase:
+    const unplanned = uyu.buckets.find((b) => b.id === "unplanned")!;
+    expect(unplanned.observedMinor).toBe(800_00);
+    expect(unplanned.movementCount).toBe(1);
+
+    // Card bucket exposes prior-cycle statement total as informational metadata (not double-counted):
+    const card = uyu.buckets.find((b) => b.id === "card")!;
+    expect(card.observedMinor).toBe(16_000_00);
+    expect(card.statementDueMinor).toBe(36_434_18);
+    expect(card.statementDueDate).toBe("2026-12-14");
+  });
 });

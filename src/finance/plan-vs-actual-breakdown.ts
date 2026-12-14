@@ -10,7 +10,19 @@ import {
 import { comparePlanWithObserved, plannedExpenseByCurrency, type PlanComparisonStatus } from "./plan-vs-actual";
 import { countOccurrencesInMonth } from "./recurrence";
 
-export type PlanBreakdownBucketKind = "card_pool" | "manual" | "automatic" | "budget_only" | "unplanned";
+export type PlanBreakdownBucketKind =
+  | "card_pool"
+  | "manual"
+  | "automatic"
+  | "budget_only"
+  | "unbudgeted"
+  | "unplanned";
+
+export type CardStatementSummary = {
+  dueDate: string;
+  totalUyuMinor: number | null;
+  totalUsdMinor: number | null;
+};
 
 export type PlanBreakdownSubItem = {
   commitmentId: number;
@@ -35,12 +47,15 @@ export type PlanBreakdownBucket = {
   isOptional: boolean;
   isPaid: boolean;
   paidAt: string | null;
-  status: CommitmentRowStatus | "unplanned";
+  status: CommitmentRowStatus | "unbudgeted" | "unplanned";
   plannedMinor: number;
   observedMinor: number;
   /** observedMinor - plannedMinor (positive = over plan / extra spend). */
   deltaMinor: number;
   movementCount: number;
+  /** Informational card statement total due in this month (prior billing cycle; never added to Observed). */
+  statementDueMinor: number | null;
+  statementDueDate: string | null;
   /** Card estimate + card-billed subscriptions grouped inside a credit card bucket. */
   subItems: PlanBreakdownSubItem[];
 };
@@ -51,7 +66,7 @@ export type PlanBreakdownMovement = {
   description: string;
   source: "transaction" | "splitwise";
   refId: number;
-  paymentMethod: "credit" | "debit" | "splitwise" | null;
+  paymentMethod: "credit" | "debit" | "transfer" | "splitwise" | null;
   isRefund: boolean;
   isPaired: boolean;
   pairPaidMinor: number | null;
@@ -88,6 +103,7 @@ export type BuildPlanVsActualBreakdownInput = {
   transactions: readonly Transaction[];
   shared: readonly SavedSplitwiseExpense[];
   categories: ReadonlyArray<{ id: number; name: string }>;
+  cardStatements?: readonly CardStatementSummary[];
 };
 
 /**
@@ -152,6 +168,17 @@ export function buildPlanVsActualBreakdowns(
 
     // Track bank transaction IDs claimed by card-billed auto subscriptions (so they route to card pool).
     const cardBilledTxnIds = new Set<number>();
+    const monthStatement = (input.cardStatements ?? []).find((s) => s.dueDate.startsWith(input.month)) ?? null;
+    const statementDueMinor =
+      monthStatement === null
+        ? null
+        : currency === "UYU"
+          ? monthStatement.totalUyuMinor
+          : currency === "USD"
+            ? monthStatement.totalUsdMinor
+            : null;
+    const statementDueDate = statementDueMinor !== null && monthStatement ? monthStatement.dueDate : null;
+
     if (hasCardPool) {
       const cardPlannedMinor =
         cardPaymentEntries.reduce((sum, entry) => sum + entry.netMinor, 0) +
@@ -202,8 +229,8 @@ export function buildPlanVsActualBreakdowns(
         name: cardPaymentEntries.length === 1 ? firstCard.item.description : "Credit card spending",
         subtitle:
           cardBilledEntries.length > 0
-            ? `Card purchases · includes ${cardBilledEntries.length} card-billed sub${cardBilledEntries.length === 1 ? "" : "s"}`
-            : "All credit card purchases vs card payment estimate",
+            ? `Card purchases this month vs estimate · includes ${cardBilledEntries.length} card-billed sub${cardBilledEntries.length === 1 ? "" : "s"}`
+            : "Card purchases this month vs card payment estimate",
         commitmentId: cardPaymentEntries.length === 1 ? firstCard.item.id : null,
         categoryId: cardPaymentEntries.length === 1 ? firstCard.item.categoryId : null,
         categoryName: cardPaymentEntries.length === 1 ? firstCard.item.categoryName : null,
@@ -215,6 +242,8 @@ export function buildPlanVsActualBreakdowns(
         observedMinor: 0,
         deltaMinor: -cardPlannedMinor,
         movementCount: 0,
+        statementDueMinor,
+        statementDueDate,
         subItems
       });
     }
@@ -222,8 +251,10 @@ export function buildPlanVsActualBreakdowns(
     // Lookup maps for non-card commitments (deterministic commitment ID order so attribution is stable).
     const manualBucketByTxnId = new Map<number, string>();
     const autoBucketByTxnId = new Map<number, string>();
+    const unbudgetedBucketByTxnId = new Map<number, string>();
     const budgetBucketByCategoryId = new Map<number, string>();
 
+    const plannedIds = new Set(activePlanned.map((entry) => entry.item.id));
     const nonCardEntries = activePlanned
       .filter((entry) => !cardPaymentSet.has(entry.item.id) && !cardBilledSet.has(entry.item.id))
       .sort((a, b) => a.item.id - b.item.id);
@@ -273,15 +304,63 @@ export function buildPlanVsActualBreakdowns(
         observedMinor: 0,
         deltaMinor: -entry.grossMinor,
         movementCount: 0,
+        statementDueMinor: null,
+        statementDueDate: null,
         subItems: []
       });
+    }
+
+    // Track linked/observed movements belonging to active commitments with budget_role = 'not_budgeted'
+    // so they appear under their real commitment name ("Not in plan") instead of anonymous "Unplanned".
+    const pendingUnbudgetedBuckets = new Map<string, PlanBreakdownBucket>();
+    for (const row of input.commitmentRows) {
+      const c = row.commitment;
+      if (plannedIds.has(c.id)) continue;
+      if (c.currencyCode !== null && c.currencyCode !== currency) continue;
+
+      const matchedIds: number[] = [];
+      if (c.paymentMode === "manual" && row.linkedTransaction && !row.linkedDiscarded) {
+        matchedIds.push(row.linkedTransaction.id);
+      } else if (c.paymentMode === "automatic" && row.observedTransactions.length > 0) {
+        for (const txn of row.observedTransactions) matchedIds.push(txn.id);
+      }
+      if (matchedIds.length === 0) continue;
+
+      const bucketId = `unbudgeted-${c.id}`;
+      const paidAt = row.paidAt ?? row.cardPaymentNoticeDate ?? null;
+      const unbudgetedBucket: PlanBreakdownBucket = {
+        id: bucketId,
+        kind: "unbudgeted",
+        name: c.name,
+        subtitle: `${c.categoryName} · Commitment marked "Not budgeted" (edit to include in Planned)`,
+        commitmentId: c.id,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        isOptional: false,
+        isPaid: Boolean(paidAt),
+        paidAt,
+        status: "unbudgeted",
+        plannedMinor: 0,
+        observedMinor: 0,
+        deltaMinor: 0,
+        movementCount: 0,
+        statementDueMinor: null,
+        statementDueDate: null,
+        subItems: []
+      };
+      pendingUnbudgetedBuckets.set(bucketId, unbudgetedBucket);
+      for (const txnId of matchedIds) {
+        if (!unbudgetedBucketByTxnId.has(txnId)) {
+          unbudgetedBucketByTxnId.set(txnId, bucketId);
+        }
+      }
     }
 
     const unplannedBucket: PlanBreakdownBucket = {
       id: "unplanned",
       kind: "unplanned",
       name: "Unplanned / Outside plan",
-      subtitle: "Observed debit, Splitwise & other movements not covered by a commitment",
+      subtitle: "Observed debit, Splitwise & other movements not linked to any commitment",
       commitmentId: null,
       categoryId: null,
       categoryName: null,
@@ -293,6 +372,8 @@ export function buildPlanVsActualBreakdowns(
       observedMinor: 0,
       deltaMinor: 0,
       movementCount: 0,
+      statementDueMinor: null,
+      statementDueDate: null,
       subItems: []
     };
 
@@ -310,7 +391,9 @@ export function buildPlanVsActualBreakdowns(
         ? (txn?.description ?? "Bank movement")
         : (sw?.description ?? "Splitwise expense");
       const paymentMethod: PlanBreakdownMovement["paymentMethod"] = isBank
-        ? (txn?.paymentMethod ?? null)
+        ? txn?.kind === "transfer_out"
+          ? "transfer"
+          : (txn?.paymentMethod ?? null)
         : "splitwise";
       const isRefund = (isBank && Boolean(txn?.isRefund)) || contribution.amountMinor < 0;
       const categoryId = isBank ? (txn?.categoryId ?? null) : (sw?.categoryId ?? null);
@@ -318,16 +401,19 @@ export function buildPlanVsActualBreakdowns(
         categoryId !== null ? (categoryNameById.get(categoryId) ?? "Other") : "Other";
 
       // Mutually exclusive attribution priority:
-      // 1. Linked non-card manual obligation
-      // 2. Matched non-card automatic subscription
-      // 3. Credit card pool (when a card payment commitment exists in this currency)
-      // 4. Category budget (`budget_only`) matching movement category
-      // 5. Unplanned / outside plan
+      // 1. Linked non-card budgeted manual obligation
+      // 2. Matched non-card budgeted automatic subscription
+      // 3. Linked/matched not_budgeted commitment (shown by name instead of anonymous Unplanned)
+      // 4. Credit card pool (when a card payment commitment exists in this currency)
+      // 5. Category budget (`budget_only`) matching movement category
+      // 6. Unplanned / outside plan
       let targetBucket: PlanBreakdownBucket | undefined;
       if (isBank && manualBucketByTxnId.has(contribution.refId)) {
         targetBucket = bucketById.get(manualBucketByTxnId.get(contribution.refId)!);
       } else if (isBank && autoBucketByTxnId.has(contribution.refId)) {
         targetBucket = bucketById.get(autoBucketByTxnId.get(contribution.refId)!);
+      } else if (isBank && unbudgetedBucketByTxnId.has(contribution.refId)) {
+        targetBucket = pendingUnbudgetedBuckets.get(unbudgetedBucketByTxnId.get(contribution.refId)!);
       } else if (
         hasCardPool &&
         isBank &&
@@ -362,6 +448,12 @@ export function buildPlanVsActualBreakdowns(
         bucketLabel: targetBucket.name,
         bucketKind: targetBucket.kind
       });
+    }
+
+    for (const unbudgeted of pendingUnbudgetedBuckets.values()) {
+      if (unbudgeted.movementCount > 0 || unbudgeted.observedMinor !== 0) {
+        registerBucket(unbudgeted);
+      }
     }
 
     if (unplannedBucket.movementCount > 0 || unplannedBucket.observedMinor !== 0) {

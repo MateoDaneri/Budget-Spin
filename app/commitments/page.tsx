@@ -78,12 +78,13 @@ export default async function CommitmentsPage({ searchParams }: Props) {
   const cycles = listCommitmentCycles();
   const rules = listCommitmentRules();
   const links = listCommitmentPaymentLinks();
+  const linkedTransferIds = new Set(links.map((l) => l.transactionId));
 
   // Compute category spend for the 6-month trailing window so budget_only sparkbars & current month reconcile 1:1.
   const windowMonths = trailingMonths(month, 6);
   const categorySpendByMonth = new Map<string, Map<string, number>>();
   for (const m of windowMonths) {
-    const actual = calculateActualMonth(m, transactions, shared, minorUnits, exclusions, confirmations);
+    const actual = calculateActualMonth(m, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds);
     categorySpendByMonth.set(m, categorySpendFromContributions(actual, transactions, shared));
   }
 

@@ -67,6 +67,8 @@ export default async function DashboardPage({ searchParams }: Props) {
   const budgetedCommitments = listBudgetedCommitments();
   const allCommitments = listCommitments(true);
   const commitmentRules = listCommitmentRules();
+  const commitmentLinks = listCommitmentPaymentLinks();
+  const linkedTransferIds = new Set(commitmentLinks.map((l) => l.transactionId));
   const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
 
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
@@ -96,7 +98,7 @@ export default async function DashboardPage({ searchParams }: Props) {
     baseCurrency
   });
 
-  const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations);
+  const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds);
   const suggestions = suggestPairs(month, transactions, shared, minorUnits, exclusions, confirmations);
   const planComparison = comparePlanWithObserved(plannedExpenseByCurrency(month, adjustedMonthCommitments), actual.totals);
 
@@ -107,7 +109,7 @@ export default async function DashboardPage({ searchParams }: Props) {
     incomes,
     adjustments: listBalanceAdjustments(),
     actualForMonth: (key) =>
-      key === month ? actual : calculateActualMonth(key, transactions, shared, minorUnits, exclusions, confirmations)
+      key === month ? actual : calculateActualMonth(key, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
   });
 
   const showAmount = (currency: string, amountMinor: number) => {
@@ -144,7 +146,7 @@ export default async function DashboardPage({ searchParams }: Props) {
     commitments: allCommitments,
     cycles: listCommitmentCycles(),
     rules: commitmentRules,
-    links: listCommitmentPaymentLinks(),
+    links: commitmentLinks,
     transactions,
     ownDestinations,
     categorySpendByCurrency: categorySpend,
@@ -227,7 +229,8 @@ export default async function DashboardPage({ searchParams }: Props) {
     categories: expenseCategories,
     minorUnits,
     exclusions,
-    confirmations
+    confirmations,
+    linkedTransferIds
   });
 
   const requestedCurrency = params.currency?.trim().toUpperCase();
