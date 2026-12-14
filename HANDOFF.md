@@ -201,6 +201,14 @@ is no suggestion queue. The owner changes it on `/transactions` or `/splitwise`.
 - **Storage**: same table, no schema change. Merchant rules use the key
   `"\tmerchant:" + merchantKey`; exact keys are trimmed, so they never start
   with a tab and the two kinds cannot collide.
+- **Hardened Gemini Flash categorizer (`src/categorize/gemini.ts`, `src/categorize/run-categorize.ts`):**
+  optional Layer-2 classification for uncategorized (`NULL` / `"Other"`) Itaú email purchases.
+  Enforces strict trust boundaries:
+  - Only `source = 'itau_email'`, `kind = 'purchase'`, `status != 'discarded'`, `is_refund = 0`, `is_bill_payment = 0`, AND `sender_auth = 'pass'` (unverified notices are never sent to the LLM).
+  - Zero new npm packages (native `fetch` to Gemini REST API; API key only in `x-goog-api-key` header with `redirect: "error"` and 15s timeout).
+  - Sends only sanitized unique merchant names (max 20/batch, max 60 chars, control/bidi/framing chars stripped) — never amounts, dates, card digits, or raw email excerpts.
+  - Closed `enum` `responseSchema` (`temperature: 0`, no tools) + fail-closed server-side validation against submitted IDs, active categories, and `GEMINI_MIN_CONFIDENCE` (default `0.75`).
+  - Updates only `NULL`/`"Other"` rows (never overwrites human edits) and caches accepted decisions in `import_category_rules`. Triggered manually from `/spending` (`categorizeItauWithGeminiAction`) or opt-in after `runItauIngest` via `GEMINI_AUTO_CATEGORIZE=true`.
 - **Limits**: no place-name list, so a trailing location word is removed only
   in the "id then one word" shape; `MERCADO X CENTRO` and `MERCADO X NORTE`
   stay distinct. A name ending in a number after a word collapses to the word

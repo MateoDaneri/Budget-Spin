@@ -3,6 +3,8 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ActionResult } from "@/src/actions/error-codes";
 import { getCurrentSession } from "@/src/auth/session";
+import { GeminiConfigError, isGeminiConfigured } from "@/src/categorize/gemini";
+import { categorizeUncategorizedItauMerchants, type CategorizeRunSummary } from "@/src/categorize/run-categorize";
 import { setTransactionCategory } from "@/src/db/repository";
 import { setSplitwiseCategory } from "@/src/splitwise/store";
 
@@ -48,5 +50,31 @@ export async function setCategoryInlineAction(input: {
     return { ok: true };
   } catch {
     return { ok: false, errorCode: "invalid-category" };
+  }
+}
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export async function categorizeItauWithGeminiAction(input?: {
+  month?: string;
+}): Promise<ActionResult<CategorizeRunSummary>> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!isGeminiConfigured()) return { ok: false, errorCode: "gemini-not-configured" };
+  if (input?.month !== undefined && !MONTH_RE.test(input.month)) {
+    return { ok: false, errorCode: "invalid-date" };
+  }
+
+  try {
+    const summary = await categorizeUncategorizedItauMerchants({ month: input?.month });
+    revalidatePath("/");
+    revalidatePath("/spending");
+    revalidatePath("/commitments");
+    revalidatePath("/transactions");
+    return { ok: true, data: summary };
+  } catch (error) {
+    if (error instanceof GeminiConfigError) {
+      return { ok: false, errorCode: "gemini-not-configured" };
+    }
+    return { ok: false, errorCode: "gemini-categorize-failed" };
   }
 }
