@@ -52,7 +52,9 @@ export class GeminiRequestError extends Error {
   }
 }
 
-export function readGeminiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GeminiConfig | null {
+export function readGeminiConfigFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): GeminiConfig | null {
   const apiKey = (env.GEMINI_API_KEY ?? "").trim();
   if (!apiKey) return null;
 
@@ -75,12 +77,16 @@ export function readGeminiConfigFromEnv(env: NodeJS.ProcessEnv = process.env): G
   return { apiKey, model, minConfidence };
 }
 
-export function isGeminiAutoCategorizeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isGeminiAutoCategorizeEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
   const raw = (env.GEMINI_AUTO_CATEGORIZE ?? "").trim().toLowerCase();
   return raw === "true" || raw === "1";
 }
 
-export function isGeminiConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isGeminiConfigured(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
   try {
     return readGeminiConfigFromEnv(env) !== null;
   } catch {
