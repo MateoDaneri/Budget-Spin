@@ -16,7 +16,6 @@ import {
   listCommitmentRules,
   listCommitments
 } from "@/src/db/commitments";
-import { listCommitmentPaymentLinks } from "@/src/db/commitments";
 import {
   getBaseCurrency,
   listCategories,
