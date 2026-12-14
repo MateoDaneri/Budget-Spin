@@ -14,6 +14,7 @@ import type { CurrencySpendingReport, MonthlySpendingReport } from "@/src/financ
 type Props = {
   report: MonthlySpendingReport;
   monthLabel: string;
+  prevMonth: string;
   currencies: Currency[];
   categories: CategoryOption[];
   selectedCurrency: string;
@@ -193,6 +194,16 @@ export function SpendingAnalyticsSection(props: Props) {
           >
             Clear filter: {onlyUncategorized ? "Other / Uncategorized" : focusedCategory?.categoryName} ✕
           </button>
+          {activeReport ? (
+            <Link
+              href={`/plan-vs-actual?month=${props.report.month}&currency=${activeReport.currency}&category=${
+                onlyUncategorized ? "uncat" : catSelectionKey(focusedCategory?.categoryId ?? null)
+              }`}
+              className="btn btn-ghost btn-sm"
+            >
+              Open full breakdown →
+            </Link>
+          ) : null}
         </div>
       ) : null}
 
@@ -204,9 +215,12 @@ export function SpendingAnalyticsSection(props: Props) {
         </div>
       ) : (
         <>
-          {/* KPI Summary Strip */}
+          {/* KPI Summary Strip — every card drills down */}
           <div className="kpi-grid">
-            <div className="kpi-card">
+            <Link
+              href={`/plan-vs-actual?month=${props.report.month}&currency=${activeReport.currency}`}
+              className="kpi-card kpi-card-link"
+            >
               <div className="kpi-label">
                 <span>Observed spent</span>
                 <span className="mono">{activeReport.currency}</span>
@@ -214,11 +228,19 @@ export function SpendingAnalyticsSection(props: Props) {
               <div className="kpi-value">
                 {fmt(activeReport.selectedMonthTotalMinor, activeReport.currency, props.currencies)}
               </div>
-              <div className="subtle">{activeReport.items.length} observed movements</div>
-            </div>
+              <div className="subtle">
+                {activeReport.items.length} observed movements · Full breakdown →
+              </div>
+            </Link>
 
-            <div className="kpi-card">
-              <div className="kpi-label">vs Previous month</div>
+            <Link
+              href={`/plan-vs-actual?month=${props.prevMonth}&currency=${activeReport.currency}`}
+              className="kpi-card kpi-card-link"
+            >
+              <div className="kpi-label">
+                <span>vs Previous month</span>
+                <span className="subtle">Inspect prev →</span>
+              </div>
               <div
                 className="kpi-value"
                 style={{
@@ -238,22 +260,37 @@ export function SpendingAnalyticsSection(props: Props) {
                   ? `${activeReport.momDeltaPct > 0 ? "+" : ""}${activeReport.momDeltaPct}% vs ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`
                   : `Prev: ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`}
               </div>
-            </div>
+            </Link>
 
-            <div className="kpi-card">
-              <div className="kpi-label">{props.report.monthsCount}-month average</div>
+            <button
+              type="button"
+              className="kpi-card kpi-card-btn"
+              onClick={() => {
+                const el = document.getElementById("spending-mom-chart");
+                if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              <div className="kpi-label">
+                <span>{props.report.monthsCount}-month average</span>
+                <span className="subtle">Trend ↓</span>
+              </div>
               <div className="kpi-value">
                 {fmt(activeReport.averageMonthlyMinor, activeReport.currency, props.currencies)}
               </div>
-              <div className="subtle">Active months in window</div>
-            </div>
+              <div className="subtle">Active months in window · click for monthly bars</div>
+            </button>
 
             <button
               type="button"
               className={`kpi-card kpi-card-btn ${onlyUncategorized ? "active" : ""}`}
               onClick={() => {
+                const next = !onlyUncategorized;
                 props.onFocusCategoryKey(null);
-                setOnlyUncategorized((prev) => !prev);
+                setOnlyUncategorized(next);
+                if (next) {
+                  const el = document.getElementById("spending-movements");
+                  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
               }}
             >
               <div className="kpi-label">
@@ -361,7 +398,7 @@ export function SpendingAnalyticsSection(props: Props) {
           </div>
 
           {/* Chart 2 & Chart 3 */}
-          <div className="spending-charts-grid">
+          <div className="spending-charts-grid" id="spending-mom-chart">
             <div className="card">
               <div className="card-header">
                 <div>
@@ -372,8 +409,8 @@ export function SpendingAnalyticsSection(props: Props) {
                   </h2>
                   <span className="subtle">
                     {focusedCategory
-                      ? "Monthly spend for the selected category (dashed = window average)"
-                      : "Click a legend category to isolate it, or click a month bar to open it"}
+                      ? "Click any month bar to open its full breakdown (dashed = window average)"
+                      : "Click a legend category to isolate it, or click any month bar for its full breakdown"}
                   </span>
                 </div>
                 {focusedCategory ? (
@@ -390,7 +427,6 @@ export function SpendingAnalyticsSection(props: Props) {
               <MonthlyStackedChart
                 report={activeReport}
                 selectedMonth={props.report.month}
-                rangeParam={rangeParam}
                 currencies={props.currencies}
                 focusedCategory={focusedCategory}
                 hoveredMonth={hoveredMonth}
@@ -428,10 +464,14 @@ export function SpendingAnalyticsSection(props: Props) {
               <div className="card-header">
                 <div>
                   <h2 className="card-title">Daily spending pace</h2>
-                  <span className="subtle">{props.monthLabel} (solid) vs previous month (dashed)</span>
+                  <span className="subtle">{props.monthLabel} (solid) vs previous month (dashed) · click any day for its movements</span>
                 </div>
               </div>
-              <DailyPaceChart report={activeReport} currencies={props.currencies} />
+              <DailyPaceChart
+                month={props.report.month}
+                report={activeReport}
+                currencies={props.currencies}
+              />
             </div>
           </div>
 
@@ -632,7 +672,6 @@ function CategoryDonutChart({
 function MonthlyStackedChart({
   report,
   selectedMonth,
-  rangeParam,
   currencies,
   focusedCategory,
   hoveredMonth,
@@ -640,7 +679,6 @@ function MonthlyStackedChart({
 }: {
   report: CurrencySpendingReport;
   selectedMonth: string;
-  rangeParam: number;
   currencies: Currency[];
   focusedCategory: { categoryId: number | null; categoryName: string } | null;
   hoveredMonth: string | null;
@@ -720,7 +758,9 @@ function MonthlyStackedChart({
           const x = xCenter - barW / 2;
           const isSelected = pt.month === selectedMonth;
           const isHovered = pt.month === hoveredMonth;
-          const targetHref = `/?month=${pt.month}&range=${rangeParam}&currency=${report.currency}#spending-breakdown`;
+          const targetHref = focusedKey
+            ? `/plan-vs-actual?month=${pt.month}&currency=${report.currency}&category=${encodeURIComponent(focusedKey)}`
+            : `/plan-vs-actual?month=${pt.month}&currency=${report.currency}`;
 
           if (focusedKey) {
             const val = valuesPerMonth.at(idx) ?? 0;
@@ -837,7 +877,7 @@ function MonthlyStackedChart({
             </span>
           </span>
         ) : (
-          <span>Hover a bar for exact total · click a month column to switch</span>
+          <span>Hover a bar for exact total · click any month to open its full breakdown</span>
         )}
       </div>
     </div>
@@ -845,12 +885,16 @@ function MonthlyStackedChart({
 }
 
 function DailyPaceChart({
+  month,
   report,
   currencies
 }: {
+  month: string;
   report: CurrencySpendingReport;
   currencies: Currency[];
 }) {
+  const router = useRouter();
+  const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const points = report.dailyCumulative;
   const chartW = 540;
   const chartH = 220;
@@ -881,6 +925,14 @@ function DailyPaceChart({
 
   const dayTicks = [1, 8, 15, 22, totalDays];
   const gridTicks = [0, 0.25, 0.5, 0.75, 1];
+  const sliceW = plotW / Math.max(totalDays, 1);
+
+  const hoveredPoint = hoveredDay !== null ? points.find((p) => p.day === hoveredDay) ?? null : null;
+  const prevDayCumulative =
+    hoveredDay !== null && hoveredDay > 1
+      ? (points.find((p) => p.day === hoveredDay - 1)?.cumulativeMinor ?? 0)
+      : 0;
+  const hoveredDayDelta = hoveredPoint ? hoveredPoint.cumulativeMinor - prevDayCumulative : 0;
 
   return (
     <div>
@@ -889,6 +941,7 @@ function DailyPaceChart({
         className="spending-chart-svg"
         role="img"
         aria-label="Daily cumulative spending pace chart"
+        onMouseLeave={() => setHoveredDay(null)}
       >
         {gridTicks.map((ratio) => {
           const y = padT + plotH * (1 - ratio);
@@ -909,6 +962,51 @@ function DailyPaceChart({
         {areaPath ? <path d={areaPath} fill="var(--accent)" opacity="0.12" /> : null}
         {curPath ? <path d={curPath} fill="none" stroke="var(--accent)" strokeWidth="2.2" /> : null}
 
+        {hoveredPoint ? (
+          <g pointerEvents="none">
+            <line
+              x1={xForDay(hoveredPoint.day)}
+              x2={xForDay(hoveredPoint.day)}
+              y1={padT}
+              y2={padT + plotH}
+              stroke="var(--accent)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+              opacity="0.7"
+            />
+            <circle
+              cx={xForDay(hoveredPoint.day)}
+              cy={yForVal(hoveredPoint.cumulativeMinor)}
+              r="4"
+              fill="var(--accent)"
+            />
+          </g>
+        ) : null}
+
+        {points.map((p) => {
+          const dayStr = `${month}-${String(p.day).padStart(2, "0")}`;
+          const cx = xForDay(p.day);
+          return (
+            <rect
+              key={p.day}
+              x={cx - sliceW / 2}
+              y={padT}
+              width={Math.max(sliceW, 8)}
+              height={plotH}
+              fill="transparent"
+              style={{ cursor: "pointer" }}
+              onMouseEnter={() => setHoveredDay(p.day)}
+              onClick={() =>
+                router.push(`/plan-vs-actual?month=${month}&currency=${report.currency}&day=${dayStr}`)
+              }
+            >
+              <title>
+                {dayStr}: {fmt(p.cumulativeMinor, report.currency, currencies)} cumulative (click to view day movements)
+              </title>
+            </rect>
+          );
+        })}
+
         {dayTicks.map((d) => (
           <text key={d} x={xForDay(d)} y={chartH - 8} textAnchor="middle" className="chart-axis-text">
             {d}
@@ -916,12 +1014,24 @@ function DailyPaceChart({
         ))}
       </svg>
       <div className="spending-chart-foot subtle">
-        <span>
-          Current cumulative:{" "}
-          <span className="mono">{fmt(report.selectedMonthTotalMinor, report.currency, currencies)}</span>
-          {" · "}Previous month:{" "}
-          <span className="mono">{fmt(report.previousMonthTotalMinor, report.currency, currencies)}</span>
-        </span>
+        {hoveredPoint ? (
+          <span>
+            <strong>
+              {month}-{String(hoveredPoint.day).padStart(2, "0")}:
+            </strong>{" "}
+            <span className="mono">{fmt(hoveredDayDelta, report.currency, currencies)}</span> that day ·{" "}
+            <span className="mono">{fmt(hoveredPoint.cumulativeMinor, report.currency, currencies)}</span> cumulative
+            (prev: <span className="mono">{fmt(hoveredPoint.prevCumulativeMinor, report.currency, currencies)}</span>)
+          </span>
+        ) : (
+          <span>
+            Current cumulative:{" "}
+            <span className="mono">{fmt(report.selectedMonthTotalMinor, report.currency, currencies)}</span>
+            {" · "}Previous month:{" "}
+            <span className="mono">{fmt(report.previousMonthTotalMinor, report.currency, currencies)}</span>
+            {" · "}Click any day to inspect
+          </span>
+        )}
       </div>
     </div>
   );

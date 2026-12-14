@@ -13,6 +13,7 @@ import { getCurrentSession } from "@/src/auth/session";
 import {
   GeminiConfigError,
   GeminiRequestError,
+  buildGeminiRequestBody,
   classifyMerchantsWithGemini,
   parseGeminiResponse,
   readGeminiConfigFromEnv,
@@ -22,6 +23,7 @@ import { categorizeUncategorizedItauMerchants } from "@/src/categorize/run-categ
 import { closeDb } from "@/src/db/client";
 import {
   LOCAL_USER_ID,
+  deactivateCategory,
   insertImportedTransaction,
   listCategories,
   listTransactions,
@@ -200,10 +202,126 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     const parsedBody = JSON.parse(String(capturedInit?.body));
     expect(parsedBody.tools).toBeUndefined();
     expect(parsedBody.generationConfig.temperature).toBe(0);
+    expect(parsedBody.generationConfig.maxOutputTokens).toBe(4096);
+    expect(parsedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
     expect(parsedBody.generationConfig.responseSchema.items.properties.categoryName.enum).toEqual([
       "Groceries",
       "Other"
     ]);
+
+    // Non-flash models (e.g. gemini-2.5-pro) must NOT send thinkingBudget: 0:
+    const proBody = buildGeminiRequestBody({
+      merchants: [{ id: 1, merchant: "DEVOTO" }],
+      allowedCategoryNames: ["Groceries", "Other"],
+      model: "gemini-2.5-pro"
+    });
+    expect(proBody.generationConfig.thinkingConfig).toBeUndefined();
+  });
+
+  it("skips thought parts from reasoning models and classifies HTTP/timeout failures with typed codes", async () => {
+    const rawWithThought = JSON.stringify({
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: {
+            parts: [
+              { thought: true, text: "thinking about DEVOTO..." },
+              { text: JSON.stringify([{ merchantId: 1, categoryName: "Groceries", confidence: 0.9 }]) }
+            ]
+          }
+        }
+      ]
+    });
+    const parsed = parseGeminiResponse({
+      rawBody: rawWithThought,
+      submittedIds: new Set([1]),
+      categoryIdByName: new Map([["Groceries", 1]]),
+      minConfidence: 0.75
+    });
+    expect(parsed.accepted).toEqual([
+      { merchantId: 1, categoryId: 1, categoryName: "Groceries", confidence: 0.9 }
+    ]);
+
+    const authFailFetch: typeof fetch = async () => new Response("{}", { status: 403 });
+    await expect(
+      classifyMerchantsWithGemini({
+        config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+        merchants: [{ id: 1, merchant: "DEVOTO" }],
+        categories: [{ id: 1, name: "Groceries" }],
+        fetcher: authFailFetch
+      })
+    ).rejects.toMatchObject({ name: "GeminiRequestError", code: "auth", httpStatus: 403 });
+
+    const rateLimitFetch: typeof fetch = async () => new Response("{}", { status: 429 });
+    await expect(
+      classifyMerchantsWithGemini({
+        config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+        merchants: [{ id: 1, merchant: "DEVOTO" }],
+        categories: [{ id: 1, name: "Groceries" }],
+        fetcher: rateLimitFetch
+      })
+    ).rejects.toMatchObject({ name: "GeminiRequestError", code: "rate_limited", httpStatus: 429 });
+
+    const timeoutFetch: typeof fetch = async () => {
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    };
+    await expect(
+      classifyMerchantsWithGemini({
+        config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+        merchants: [{ id: 1, merchant: "DEVOTO" }],
+        categories: [{ id: 1, name: "Groceries" }],
+        fetcher: timeoutFetch
+      })
+    ).rejects.toMatchObject({ name: "GeminiRequestError", code: "timeout" });
+  });
+
+  it("never sends deactivated expense categories to Gemini", async () => {
+    migrate();
+    upsertCategory({ name: "LegacyUnused", type: "expense" });
+    const legacy = listCategories("expense", false).find((c) => c.name === "LegacyUnused")!;
+    deactivateCategory(legacy.id);
+
+    insertImportedTransaction({
+      txnDate: "2026-11-05T12:00:00.000Z",
+      description: "TIENDA INGLESA",
+      currencyCode: "UYU",
+      amountMinor: 10_000,
+      kind: "purchase",
+      paymentMethod: "credit",
+      source: "itau_email",
+      messageId: "gem-inactive-1",
+      senderAuth: "pass"
+    });
+
+    let sentEnum: string[] = [];
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      sentEnum = body.generationConfig.responseSchema.items.properties.categoryName.enum;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify([{ merchantId: 1, categoryName: "Food", confidence: 0.91 }]) }]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const summary = await categorizeUncategorizedItauMerchants({
+      month: "2026-11",
+      config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+      fetcher: fakeFetch
+    });
+
+    expect(sentEnum).not.toContain("LegacyUnused");
+    expect(sentEnum).toContain("Food");
+    expect(summary.updatedTransactions).toBe(1);
   });
 
   it("categorizes ONLY sender_auth='pass' itau_email purchases, protects human edits, and caches rules locally", async () => {

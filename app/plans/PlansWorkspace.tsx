@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { MoneyStack } from "@/app/components/MoneyStack";
@@ -368,7 +369,15 @@ function PlanDetailInspector({
             <tbody>
               {view.monthlyRows.slice(0, 6).map((m) => (
                 <tr key={m.month}>
-                  <td className="mono">{m.month}</td>
+                  <td className="mono">
+                    <Link
+                      href={`/plan-vs-actual?month=${m.month}`}
+                      style={{ color: "var(--accent)", textDecoration: "underline" }}
+                      title={`Open ${m.month} Plan vs Observed breakdown`}
+                    >
+                      {m.month}
+                    </Link>
+                  </td>
                   <td>
                     <MoneyStack values={m.committedNet} />
                   </td>

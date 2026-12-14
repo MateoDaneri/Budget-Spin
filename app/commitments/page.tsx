@@ -51,8 +51,8 @@ const RECEIPT_RUN_ALERTS: Record<string, string> = {
 
 type Props = {
   searchParams?:
-    | { month?: string; tab?: string; id?: string; error?: string }
-    | Promise<{ month?: string; tab?: string; id?: string; error?: string }>;
+    | { month?: string; tab?: string; id?: string; error?: string; q?: string }
+    | Promise<{ month?: string; tab?: string; id?: string; error?: string; q?: string }>;
 };
 
 export default async function CommitmentsPage({ searchParams }: Props) {
@@ -61,6 +61,7 @@ export default async function CommitmentsPage({ searchParams }: Props) {
   const initialTab: CommitmentsTab =
     params.tab && VALID_TABS.has(params.tab) ? (params.tab as CommitmentsTab) : "all";
   const parsedId = params.id && /^\d+$/.test(params.id) ? Number(params.id) : null;
+  const initialQuery = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
   const errorBanner = formErrorMessage(params.error);
 
   const currencies = listCurrencies();
@@ -167,6 +168,7 @@ export default async function CommitmentsPage({ searchParams }: Props) {
       todayMonth={currentMonthKey()}
       initialTab={initialTab}
       initialSelectedId={parsedId}
+      initialQuery={initialQuery}
       items={items}
       currencies={currencies}
       baseCurrencyCode={baseCurrency.code}

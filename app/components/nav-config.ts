@@ -16,7 +16,9 @@ export const navLinks: NavLinkConfig[] = [
 ];
 
 export function isNavLinkActive(pathname: string, href: string) {
-  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+  return href === "/"
+    ? pathname === "/" || pathname === "/plan-vs-actual" || pathname.startsWith("/plan-vs-actual/")
+    : pathname === href || pathname.startsWith(`${href}/`);
 }
 
 export function matchNavLink(pathname: string): NavLinkConfig {

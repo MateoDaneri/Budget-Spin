@@ -1,15 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { MoneyStack } from "@/app/components/MoneyStack";
-import { SpendingAnalyticsSection, catSelectionKey } from "@/app/components/SpendingAnalyticsSection";
-import { categoryColor, type CategoryOption } from "@/app/components/ui/CategoryPill";
-import { AlertIcon, ChevronLeftIcon } from "@/app/components/ui/Icons";
+import { SpendingAnalyticsSection } from "@/app/components/SpendingAnalyticsSection";
+import type { CategoryOption } from "@/app/components/ui/CategoryPill";
+import { AlertIcon } from "@/app/components/ui/Icons";
 import { SplitWorkspace } from "@/app/components/ui/SplitWorkspace";
 import type { Currency } from "@/src/db/repository";
 import type { DisplayMoneyValue } from "@/src/finance/display-money";
-import { formatMoney } from "@/src/finance/money";
 import type { MonthlySpendingReport } from "@/src/finance/spending-analytics";
 
 export type OverviewCurrencyCard = {
@@ -37,28 +37,6 @@ export type OverviewPlanBar = {
   status: "under" | "on-plan" | "over" | "no-plan";
   plannedPercent: number;
   observedPercent: number;
-};
-
-export type OverviewPlanBreakdownItem = {
-  id: number;
-  name: string;
-  categoryName: string;
-  isOptional: boolean;
-  isCardPayment: boolean;
-  isCardBilled: boolean;
-  grossFormatted: string;
-  deductedFormatted: string | null;
-  netFormatted: string;
-  netMinor: number;
-};
-
-export type OverviewPlanCurrencyBreakdown = {
-  currency: string;
-  status: OverviewPlanBar["status"];
-  plannedFormatted: string | null;
-  observedFormatted: string;
-  differenceFormatted: string | null;
-  plannedItems: OverviewPlanBreakdownItem[];
 };
 
 export type OverviewTrendPoint = {
@@ -101,7 +79,6 @@ type Props = {
   currencyCards: OverviewCurrencyCard[];
   attention: OverviewAttentionItem[];
   planBars: OverviewPlanBar[];
-  planBreakdowns: OverviewPlanCurrencyBreakdown[];
   spendingReport: MonthlySpendingReport;
   currencies: Currency[];
   expenseCategories: CategoryOption[];
@@ -115,42 +92,12 @@ type Props = {
   inspector: OverviewInspectorData;
 };
 
-function fmtAmount(amountMinor: number, currencyCode: string, currencies: Currency[]): string {
-  const unit = currencies.find((c) => c.code === currencyCode);
-  return unit ? formatMoney(amountMinor, unit) : `${currencyCode} ${amountMinor}`;
-}
-
 export function OverviewWorkspace(props: Props) {
+  const router = useRouter();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [expandSignal, setExpandSignal] = useState(0);
-  const [inspectedPlanCurrency, setInspectedPlanCurrency] = useState<string | null>(null);
   const [selectedSpendingCurrency, setSelectedSpendingCurrency] = useState<string>(props.initialSpendingCurrency);
   const [focusedCategoryKey, setFocusedCategoryKey] = useState<string | null>(null);
-
-  const activeBreakdown = inspectedPlanCurrency
-    ? (props.planBreakdowns.find((b) => b.currency === inspectedPlanCurrency) ?? null)
-    : null;
-  const activeBreakdownSpending = inspectedPlanCurrency
-    ? (props.spendingReport.reports.find((r) => r.currency === inspectedPlanCurrency) ?? null)
-    : null;
-
-  function openPlanBreakdown(currency: string) {
-    setInspectedPlanCurrency(currency);
-    if (props.spendingReport.reports.some((r) => r.currency === currency)) {
-      setSelectedSpendingCurrency(currency);
-      setFocusedCategoryKey(null);
-    }
-    setExpandSignal((n) => n + 1);
-    setInspectorOpen(true);
-  }
-
-  function focusCategoryFromBreakdown(currency: string, categoryId: number | null) {
-    setSelectedSpendingCurrency(currency);
-    setFocusedCategoryKey(catSelectionKey(categoryId));
-    setInspectorOpen(false);
-    const el = document.getElementById("spending-movements");
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
 
   const center = (
     <>
@@ -173,7 +120,6 @@ export function OverviewWorkspace(props: Props) {
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
-              setInspectedPlanCurrency(null);
               setExpandSignal((n) => n + 1);
               setInspectorOpen(true);
             }}
@@ -209,7 +155,19 @@ export function OverviewWorkspace(props: Props) {
         ) : (
           <div className="kpi-grid">
             {props.currencyCards.map((card) => (
-              <div className="kpi-card" key={card.currency}>
+              <div
+                className="kpi-card kpi-card-link"
+                key={card.currency}
+                role="link"
+                tabIndex={0}
+                onClick={() => router.push(`/plan-vs-actual?month=${props.month}&currency=${card.currency}`)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    router.push(`/plan-vs-actual?month=${props.month}&currency=${card.currency}`);
+                  }
+                }}
+              >
                 <div className="kpi-label">
                   <span>{card.currency} · Real net</span>
                   {card.provisional ? <span className="badge badge-warn">Provisional</span> : null}
@@ -220,20 +178,32 @@ export function OverviewWorkspace(props: Props) {
                 >
                   {card.netFormatted}
                 </div>
-                <div className="subtle">
-                  {card.balanceFormatted ? (
-                    <>
-                      Balance{" "}
-                      <Link href="/settings?tab=balance" className="mono" style={{ color: "inherit" }}>
-                        {card.balanceFormatted}
+                <div className="subtle" style={{ display: "flex", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                  <span>
+                    {card.balanceFormatted ? (
+                      <>
+                        Balance{" "}
+                        <Link
+                          href="/settings?tab=balance"
+                          className="mono"
+                          style={{ color: "inherit" }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {card.balanceFormatted}
+                        </Link>
+                        {card.balanceAsOf ? ` · since ${card.balanceAsOf}` : ""}
+                      </>
+                    ) : (
+                      <Link
+                        href="/settings?tab=balance"
+                        style={{ color: "var(--accent)" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Add opening balance
                       </Link>
-                      {card.balanceAsOf ? ` · since ${card.balanceAsOf}` : ""}
-                    </>
-                  ) : (
-                    <Link href="/settings?tab=balance" style={{ color: "var(--accent)" }}>
-                      Add opening balance
-                    </Link>
-                  )}
+                    )}
+                  </span>
+                  <span>Breakdown →</span>
                 </div>
               </div>
             ))}
@@ -311,72 +281,68 @@ export function OverviewWorkspace(props: Props) {
         </div>
       </section>
 
-      {/* Spent vs Plan (clickable drill-down per currency!) */}
+      {/* Spent vs Plan (links to full-page /plan-vs-actual reconciliation) */}
       <section className="card" aria-label="Spent versus plan">
         <div className="card-header">
           <div>
             <h2 className="card-title">Spent vs plan</h2>
-            <span className="subtle">Click a currency bar to inspect exactly what is in Planned vs Observed</span>
+            <span className="subtle">Open a currency to see exactly which commitments &amp; movements drove the variance</span>
           </div>
-          <a href="#spending-breakdown" className="subtle">
-            Charts ↓
-          </a>
+          <Link href={`/plan-vs-actual?month=${props.month}`} className="subtle">
+            Full comparison →
+          </Link>
         </div>
         {props.planBars.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
             No budgeted commitments or observed expenses in {props.monthLabel}.
           </p>
         ) : (
-          props.planBars.map((bar) => {
-            const isSelected = inspectedPlanCurrency === bar.currency;
-            return (
-              <button
-                type="button"
-                className={`bar-row bar-row-btn ${isSelected ? "selected" : ""}`}
-                key={bar.currency}
-                onClick={() => openPlanBreakdown(bar.currency)}
-              >
-                <div className="bar-row-top">
-                  <span className="mono" style={{ fontWeight: 600 }}>
-                    {bar.currency}
-                  </span>
-                  <span className="mono">
-                    {bar.observedFormatted}
-                    {bar.plannedFormatted ? (
-                      <span className="muted"> / {bar.plannedFormatted}</span>
-                    ) : (
-                      <span className="muted"> (unplanned)</span>
-                    )}
-                  </span>
-                </div>
-                <div className="progress-track">
-                  <div
-                    className={`progress-fill ${
-                      bar.status === "over" ? "danger" : bar.status === "on-plan" ? "warn" : "ok"
-                    }`}
-                    style={{ width: `${bar.observedPercent}%` }}
-                  />
-                </div>
-                <div className="bar-row-foot subtle">
-                  <span>
-                    {bar.differenceFormatted ? (
-                      <>
-                        {bar.status === "over"
-                          ? "Over plan by "
-                          : bar.status === "under"
-                            ? "Under plan by "
-                            : "On plan · "}
-                        <span className="mono">{bar.differenceFormatted}</span>
-                      </>
-                    ) : (
-                      "No budgeted commitments in this currency"
-                    )}
-                  </span>
-                  <span>Inspect breakdown →</span>
-                </div>
-              </button>
-            );
-          })
+          props.planBars.map((bar) => (
+            <Link
+              href={`/plan-vs-actual?month=${props.month}&currency=${bar.currency}`}
+              className="bar-row bar-row-btn"
+              key={bar.currency}
+            >
+              <div className="bar-row-top">
+                <span className="mono" style={{ fontWeight: 600 }}>
+                  {bar.currency}
+                </span>
+                <span className="mono">
+                  {bar.observedFormatted}
+                  {bar.plannedFormatted ? (
+                    <span className="muted"> / {bar.plannedFormatted}</span>
+                  ) : (
+                    <span className="muted"> (unplanned)</span>
+                  )}
+                </span>
+              </div>
+              <div className="progress-track">
+                <div
+                  className={`progress-fill ${
+                    bar.status === "over" ? "danger" : bar.status === "on-plan" ? "warn" : "ok"
+                  }`}
+                  style={{ width: `${bar.observedPercent}%` }}
+                />
+              </div>
+              <div className="bar-row-foot subtle">
+                <span>
+                  {bar.differenceFormatted ? (
+                    <>
+                      {bar.status === "over"
+                        ? "Over plan by "
+                        : bar.status === "under"
+                          ? "Under plan by "
+                          : "On plan · "}
+                      <span className="mono">{bar.differenceFormatted}</span>
+                    </>
+                  ) : (
+                    "No budgeted commitments in this currency"
+                  )}
+                </span>
+                <span>Open breakdown →</span>
+              </div>
+            </Link>
+          ))
         )}
       </section>
 
@@ -384,6 +350,7 @@ export function OverviewWorkspace(props: Props) {
       <SpendingAnalyticsSection
         report={props.spendingReport}
         monthLabel={props.monthLabel}
+        prevMonth={props.prevMonth}
         currencies={props.currencies}
         categories={props.expenseCategories}
         selectedCurrency={selectedSpendingCurrency}
@@ -398,11 +365,16 @@ export function OverviewWorkspace(props: Props) {
         <section className="card" aria-label="Six month trend">
           <div className="card-header">
             <h2 className="card-title">6-month planned trend</h2>
-            <span className="subtle">Income vs expenses</span>
+            <span className="subtle">Click a month to open its breakdown</span>
           </div>
           <div className="sparkbars" style={{ height: 110 }}>
             {props.trend.map((pt) => (
-              <Link className="sparkbar-col" key={pt.month} href={`/?month=${pt.month}`} title={`Open ${pt.label}`}>
+              <Link
+                className="sparkbar-col"
+                key={pt.month}
+                href={`/plan-vs-actual?month=${pt.month}`}
+                title={`Open ${pt.label} Plan vs Observed breakdown`}
+              >
                 <div style={{ display: "flex", alignItems: "flex-end", gap: 3, width: "100%", height: "100%" }}>
                   <div
                     className="sparkbar-fill ok-bar"
@@ -432,7 +404,11 @@ export function OverviewWorkspace(props: Props) {
             </p>
           ) : (
             props.categoryMix.slice(0, 6).map((item) => (
-              <Link href={`/commitments?month=${props.month}`} className="bar-row" key={item.name} style={{ display: "flex" }}>
+              <Link
+                href={`/commitments?month=${props.month}&q=${encodeURIComponent(item.name)}`}
+                className="bar-row bar-row-btn"
+                key={item.name}
+              >
                 <div className="bar-row-top">
                   <span>{item.name}</span>
                   <MoneyStack values={item.values} />
@@ -448,132 +424,7 @@ export function OverviewWorkspace(props: Props) {
     </>
   );
 
-  const inspector = activeBreakdown ? (
-    <>
-      <div className="insp-section">
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          style={{ alignSelf: "flex-start", paddingLeft: 0 }}
-          onClick={() => setInspectedPlanCurrency(null)}
-        >
-          <ChevronLeftIcon size={14} />
-          <span>Back to {props.monthLabel} Summary</span>
-        </button>
-
-        <div className="evidence-box">
-          <div className="insp-kv">
-            <span className="insp-kv-label">Observed ({activeBreakdown.currency})</span>
-            <span className="insp-kv-val mono">{activeBreakdown.observedFormatted}</span>
-          </div>
-          <div className="insp-kv">
-            <span className="insp-kv-label">Planned ({activeBreakdown.currency})</span>
-            <span className="insp-kv-val mono">{activeBreakdown.plannedFormatted ?? "—"}</span>
-          </div>
-          {activeBreakdown.differenceFormatted ? (
-            <div className="insp-kv">
-              <span className="insp-kv-label">
-                {activeBreakdown.status === "over"
-                  ? "Over plan"
-                  : activeBreakdown.status === "under"
-                    ? "Under plan"
-                    : "Status"}
-              </span>
-              <span
-                className={`badge ${
-                  activeBreakdown.status === "over"
-                    ? "badge-danger"
-                    : activeBreakdown.status === "under"
-                      ? "badge-ok"
-                      : "badge-warn"
-                }`}
-              >
-                {activeBreakdown.differenceFormatted}
-              </span>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Exact commitments composing Planned */}
-      <div className="insp-section">
-        <div className="section-label">
-          <span>In Planned ({activeBreakdown.plannedItems.length})</span>
-          <Link href={`/commitments?month=${props.month}`} className="subtle">
-            Edit →
-          </Link>
-        </div>
-        {activeBreakdown.plannedItems.length === 0 ? (
-          <div className="subtle">No budgeted commitments in {activeBreakdown.currency} for this month.</div>
-        ) : (
-          <div className="list-group">
-            {activeBreakdown.plannedItems.map((item) => (
-              <Link
-                key={item.id}
-                href={`/commitments?month=${props.month}&id=${item.id}`}
-                className="list-row"
-              >
-                <div className="list-row-main">
-                  <div className="list-row-title">{item.name}</div>
-                  <div className="list-row-meta">
-                    <span>{item.categoryName}</span>
-                    {item.isOptional ? <span className="badge badge-neutral">Optional</span> : null}
-                    {item.isCardPayment ? <span className="badge badge-accent">Card</span> : null}
-                    {item.isCardBilled ? <span className="badge badge-neutral">On card</span> : null}
-                  </div>
-                  {item.deductedFormatted ? (
-                    <div className="subtle mono" style={{ fontSize: 11 }}>
-                      Est {item.grossFormatted} − {item.deductedFormatted} card subs
-                    </div>
-                  ) : null}
-                </div>
-                <div className="list-row-amount">{item.netFormatted}</div>
-              </Link>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Exact categories composing Observed */}
-      <div className="insp-section">
-        <div className="section-label">
-          <span>In Observed ({activeBreakdownSpending?.categories.length ?? 0} categories)</span>
-          <Link href={`/transactions?month=${props.month}`} className="subtle">
-            Activity →
-          </Link>
-        </div>
-        {!activeBreakdownSpending || activeBreakdownSpending.categories.length === 0 ? (
-          <div className="subtle">No observed movements in {activeBreakdown.currency} this month.</div>
-        ) : (
-          <div className="list-group">
-            {activeBreakdownSpending.categories.map((cat) => (
-              <button
-                key={catSelectionKey(cat.categoryId)}
-                type="button"
-                className="list-row"
-                style={{ width: "100%", textAlign: "left", background: "transparent", border: "none", borderBottom: "1px solid var(--line)" }}
-                onClick={() => focusCategoryFromBreakdown(activeBreakdown.currency, cat.categoryId)}
-              >
-                <div className="list-row-main">
-                  <div className="list-row-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span className="cat-dot" style={{ background: categoryColor(cat.categoryId) }} />
-                    <span>{cat.categoryName}</span>
-                  </div>
-                  <div className="list-row-meta">
-                    <span>{cat.transactionCount} movement{cat.transactionCount === 1 ? "" : "s"}</span>
-                    <span>· {cat.sharePct.toFixed(1)}%</span>
-                  </div>
-                </div>
-                <div className="list-row-amount">
-                  {fmtAmount(cat.amountMinor, activeBreakdown.currency, props.currencies)}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </>
-  ) : (
+  const inspector = (
     <>
       <div className="insp-section">
         <div className="section-label">{props.inspector.monthLabel} Summary</div>
@@ -670,7 +521,7 @@ export function OverviewWorkspace(props: Props) {
       center={center}
       inspector={inspector}
       inspectorOpen={inspectorOpen}
-      inspectorTitle={activeBreakdown ? `${activeBreakdown.currency} · Plan vs Observed` : `${props.monthLabel} Summary`}
+      inspectorTitle={`${props.monthLabel} Summary`}
       onCloseInspector={() => setInspectorOpen(false)}
       expandSignal={expandSignal}
     />

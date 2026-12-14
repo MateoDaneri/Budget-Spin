@@ -17,8 +17,18 @@ export const DEFAULT_MIN_CONFIDENCE = 0.75;
 export const MAX_MERCHANTS_PER_BATCH = 20;
 export const MAX_MERCHANT_CHARS = 60;
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_OUTPUT_TOKENS = 4096;
+const REQUEST_TIMEOUT_MS = 30_000;
 const VALID_MODEL_RE = /^gemini-[0-9a-z.-]{1,40}$/;
+const FLASH_THINKING_MODEL_RE = /^gemini-2\.5-flash(?:$|-)/;
+
+export type GeminiFailureCode =
+  | "auth"
+  | "rate_limited"
+  | "timeout"
+  | "invalid_response"
+  | "network"
+  | "request_failed";
 
 export type GeminiConfig = {
   apiKey: string;
@@ -46,9 +56,14 @@ export class GeminiConfigError extends Error {
 }
 
 export class GeminiRequestError extends Error {
-  constructor(message: string) {
+  readonly code: GeminiFailureCode;
+  readonly httpStatus?: number;
+
+  constructor(message: string, code: GeminiFailureCode = "request_failed", httpStatus?: number) {
     super(message);
     this.name = "GeminiRequestError";
+    this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -131,11 +146,40 @@ const SYSTEM_INSTRUCTION = [
 export function buildGeminiRequestBody(input: {
   merchants: readonly GeminiMerchantCandidate[];
   allowedCategoryNames: readonly string[];
+  model?: string;
 }) {
   const payload = JSON.stringify({
     categories: input.allowedCategoryNames,
     merchants: input.merchants
   });
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    responseMimeType: "application/json",
+    responseSchema: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          merchantId: { type: "INTEGER" },
+          categoryName: {
+            type: "STRING",
+            enum: [...input.allowedCategoryNames]
+          },
+          confidence: { type: "NUMBER" }
+        },
+        required: ["merchantId", "categoryName", "confidence"]
+      }
+    }
+  };
+
+  // Gemini 2.5 Flash enables thinking by default and counts thinking tokens
+  // against maxOutputTokens. Disabling thinking avoids MAX_TOKENS JSON
+  // truncation and multi-second latency on simple merchant classification.
+  if (input.model && FLASH_THINKING_MODEL_RE.test(input.model)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   return {
     systemInstruction: {
@@ -147,26 +191,7 @@ export function buildGeminiRequestBody(input: {
         parts: [{ text: payload }]
       }
     ],
-    generationConfig: {
-      temperature: 0,
-      maxOutputTokens: 1024,
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: "ARRAY",
-        items: {
-          type: "OBJECT",
-          properties: {
-            merchantId: { type: "INTEGER" },
-            categoryName: {
-              type: "STRING",
-              enum: [...input.allowedCategoryNames]
-            },
-            confidence: { type: "NUMBER" }
-          },
-          required: ["merchantId", "categoryName", "confidence"]
-        }
-      }
-    }
+    generationConfig
   };
 }
 
@@ -181,30 +206,32 @@ export function parseGeminiResponse(input: {
   minConfidence: number;
 }): { accepted: GeminiClassification[]; skipped: number } {
   if (Buffer.byteLength(input.rawBody, "utf8") > MAX_RESPONSE_BYTES) {
-    throw new GeminiRequestError("Gemini response exceeded maximum size.");
+    throw new GeminiRequestError("Gemini response exceeded maximum size.", "invalid_response");
   }
 
   let envelope: unknown;
   try {
     envelope = JSON.parse(input.rawBody);
   } catch {
-    throw new GeminiRequestError("Gemini response was not valid JSON.");
+    throw new GeminiRequestError("Gemini response was not valid JSON.", "invalid_response");
   }
 
-  const text = extractCandidateText(envelope);
-  if (text === null) {
-    throw new GeminiRequestError("Gemini response did not contain a text candidate.");
+  const extracted = extractCandidateText(envelope);
+  if (extracted.text === null) {
+    const suffix = extracted.finishReason ? ` (finishReason=${extracted.finishReason})` : "";
+    throw new GeminiRequestError(`Gemini response did not contain a text candidate${suffix}.`, "invalid_response");
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(extracted.text);
   } catch {
-    throw new GeminiRequestError("Gemini candidate payload was not valid JSON.");
+    const suffix = extracted.finishReason ? ` (finishReason=${extracted.finishReason})` : "";
+    throw new GeminiRequestError(`Gemini candidate payload was not valid JSON${suffix}.`, "invalid_response");
   }
 
   if (!Array.isArray(parsed) || parsed.length > input.submittedIds.size * 2) {
-    throw new GeminiRequestError("Gemini candidate payload had unexpected shape.");
+    throw new GeminiRequestError("Gemini candidate payload had unexpected shape.", "invalid_response");
   }
 
   const accepted: GeminiClassification[] = [];
@@ -260,20 +287,28 @@ export function parseGeminiResponse(input: {
   return { accepted, skipped };
 }
 
-function extractCandidateText(envelope: unknown): string | null {
-  if (typeof envelope !== "object" || envelope === null) return null;
+function extractCandidateText(envelope: unknown): { text: string | null; finishReason: string | null } {
+  if (typeof envelope !== "object" || envelope === null) return { text: null, finishReason: null };
   const candidates = (envelope as { candidates?: unknown }).candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  if (!Array.isArray(candidates) || candidates.length === 0) return { text: null, finishReason: null };
   const first = candidates[0];
-  if (typeof first !== "object" || first === null) return null;
+  if (typeof first !== "object" || first === null) return { text: null, finishReason: null };
+  const rawFinish = (first as { finishReason?: unknown }).finishReason;
+  const finishReason = typeof rawFinish === "string" ? rawFinish : null;
   const content = (first as { content?: unknown }).content;
-  if (typeof content !== "object" || content === null) return null;
+  if (typeof content !== "object" || content === null) return { text: null, finishReason };
   const parts = (content as { parts?: unknown }).parts;
-  if (!Array.isArray(parts) || parts.length === 0) return null;
-  const part = parts[0];
-  if (typeof part !== "object" || part === null) return null;
-  const text = (part as { text?: unknown }).text;
-  return typeof text === "string" ? text : null;
+  if (!Array.isArray(parts) || parts.length === 0) return { text: null, finishReason };
+  // Skip internal thought parts emitted by reasoning models; select the JSON output part.
+  for (const part of parts) {
+    if (typeof part !== "object" || part === null) continue;
+    const record = part as { text?: unknown; thought?: unknown };
+    if (record.thought === true) continue;
+    if (typeof record.text === "string") {
+      return { text: record.text, finishReason };
+    }
+  }
+  return { text: null, finishReason };
 }
 
 export async function classifyMerchantsWithGemini(input: {
@@ -304,7 +339,8 @@ export async function classifyMerchantsWithGemini(input: {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(input.config.model)}:generateContent`;
   const body = buildGeminiRequestBody({
     merchants: input.merchants,
-    allowedCategoryNames
+    allowedCategoryNames,
+    model: input.config.model
   });
 
   const fetchImpl = input.fetcher ?? fetch;
@@ -320,12 +356,25 @@ export async function classifyMerchantsWithGemini(input: {
       redirect: "error",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
-  } catch {
-    throw new GeminiRequestError("Could not reach Gemini categorization service.");
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new GeminiRequestError("Gemini categorization timed out.", "timeout");
+    }
+    throw new GeminiRequestError("Could not reach Gemini categorization service.", "network");
   }
 
   if (!response.ok) {
-    throw new GeminiRequestError(`Gemini categorization request failed (${response.status}).`);
+    if (response.status === 401 || response.status === 403) {
+      throw new GeminiRequestError(`Gemini authentication failed (${response.status}).`, "auth", response.status);
+    }
+    if (response.status === 429) {
+      throw new GeminiRequestError("Gemini rate limit exceeded (429).", "rate_limited", 429);
+    }
+    throw new GeminiRequestError(
+      `Gemini categorization request failed (${response.status}).`,
+      "request_failed",
+      response.status
+    );
   }
 
   const rawBody = await response.text();
