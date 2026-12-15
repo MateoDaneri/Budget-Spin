@@ -524,6 +524,17 @@
     </tbody>
   </table>
 </section>
+<section class="card" id="overview-account-switch">
+  <h2>Overview Native UYU / USD Account Switching — branch <code class="inline">neon/fix-overview-account-switch</code></h2>
+  <p>Changes Overview&#x27;s <code class="inline">Cmd + Ctrl</code> hold and header pill from FX-translating unified expenses to switching strictly between the native <code class="inline">UYU</code> account and the native <code class="inline">USD</code> account with zero cross-currency conversion or silent fallback.</p>
+  <table>
+    <thead><tr><th>Component / file</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td><code class="inline">src/finance/overview-account.ts</code>, <code class="inline">tests/overview-account.test.ts</code></td><td>Pure account-switch helpers (<code class="inline">resolveInitialOverviewAccount</code>, <code class="inline">resolveActiveOverviewAccount</code>, <code class="inline">selectOverviewAccountSlice</code>) isolating native <code class="inline">UYU</code> and <code class="inline">USD</code> balance/spending slices with zero FX dependency and no cross-currency fallback when an account is empty.</td></tr>
+      <tr><td><code class="inline">app/page.tsx</code>, <code class="inline">app/components/OverviewWorkspace.tsx</code>, <code class="inline">app/components/SpendingAnalyticsSection.tsx</code></td><td>Wires <code class="inline">Cmd + Ctrl</code> hold and header pill (always enabled, FX-independent) to toggle strictly between <code class="inline">UYU</code> and <code class="inline">USD</code> accounts across Hero Balance, Hero Spent, <em>Where your money went</em> donut &amp; categories, <em>Spent vs plan</em>, and <em>Spending trends &amp; movements</em> (synced with Section 5 currency tabs and month links).</td></tr>
+    </tbody>
+  </table>
+</section>
 </main>
 
   <footer>

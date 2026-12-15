@@ -42,7 +42,7 @@ import { effectiveRateForDirection, resolveMonthFxLookup } from "@/src/finance/f
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
 import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
-import { buildMonthlySpendingReport, buildUnifiedSpendingOverview } from "@/src/finance/spending-analytics";
+import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
 import {
   listPairConfirmations,
   listPairExclusions,
@@ -305,17 +305,13 @@ export default async function DashboardPage({ searchParams }: Props) {
     settlementTransferIds
   });
 
-  const unifiedSpending = buildUnifiedSpendingOverview(
-    spendingReport,
-    currencies,
-    displayMoneyContext.usdToUyuRate
-  );
-
   const requestedCurrency = params.currency?.trim().toUpperCase();
   const initialSpendingCurrency =
-    requestedCurrency && spendingReport.reports.some((r) => r.currency === requestedCurrency)
+    requestedCurrency === "UYU" || requestedCurrency === "USD"
       ? requestedCurrency
-      : (spendingReport.reports[0]?.currency ?? baseCurrency.code);
+      : requestedCurrency && spendingReport.reports.some((r) => r.currency === requestedCurrency)
+        ? requestedCurrency
+        : (spendingReport.reports[0]?.currency ?? baseCurrency.code);
 
   const trendMetrics = trendWindow.map((m) =>
     calculateMonthMetrics({
@@ -397,10 +393,7 @@ export default async function DashboardPage({ searchParams }: Props) {
       nextMonth={addMonths(month, 1)}
       todayMonth={currentMonthKey()}
       baseCurrencyCode={baseCurrency.code}
-      usdToUyuRate={displayMoneyContext.usdToUyuRate}
-      usdToUyuDate={displayMoneyContext.usdToUyuDate ?? null}
       unifiedBalance={unifiedBalance}
-      unifiedSpending={unifiedSpending}
       spendingProvisional={actual.ambiguous + actual.omitted > 0}
       attention={attention}
       planBars={planBars}
