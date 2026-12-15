@@ -2,8 +2,15 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getCurrentSession } from "@/src/auth/session";
-import { reconciliationErrorCode } from "@/src/actions/error-codes";
-import { confirmPair, removePairConfirmation, setPairExclusion } from "@/src/splitwise/store";
+import { FormError, reconciliationErrorCode } from "@/src/actions/error-codes";
+import {
+  confirmPair,
+  confirmSettlementLink,
+  removePairConfirmation,
+  removeSettlementLink,
+  setPairExclusion,
+  setSettlementExclusion
+} from "@/src/splitwise/store";
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -86,6 +93,76 @@ export async function undoPairConfirmationInlineAction(input: {
   if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
   try {
     removePairConfirmation(input.bankId, input.splitwiseId);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}
+
+const isPositiveId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+export async function confirmSettlementLinkInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+  recipientName?: string;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
+    return { ok: false, errorCode: "not-found" };
+  }
+  let cleanedName: string | undefined;
+  if (input.recipientName !== undefined) {
+    if (typeof input.recipientName !== "string") return { ok: false, errorCode: "invalid-contact" };
+    cleanedName = input.recipientName.trim();
+    if (cleanedName.length > 80) return { ok: false, errorCode: "invalid-contact" };
+  }
+  try {
+    confirmSettlementLink(input.bankId, input.splitwiseId, cleanedName);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof FormError) return { ok: false, errorCode: error.code };
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}
+
+export async function excludeSettlementLinkInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+  excluded: boolean;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
+    return { ok: false, errorCode: "not-found" };
+  }
+  if (typeof input.excluded !== "boolean") return { ok: false, errorCode: "unexpected" };
+  try {
+    setSettlementExclusion(input.bankId, input.splitwiseId, input.excluded);
+    revalidatePath("/");
+    revalidatePath("/transactions");
+    revalidatePath("/commitments");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: reconciliationErrorCode(error) };
+  }
+}
+
+export async function undoSettlementLinkInlineAction(input: {
+  bankId: number;
+  splitwiseId: number;
+}): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
+    return { ok: false, errorCode: "not-found" };
+  }
+  try {
+    removeSettlementLink(input.bankId, input.splitwiseId);
     revalidatePath("/");
     revalidatePath("/transactions");
     revalidatePath("/commitments");

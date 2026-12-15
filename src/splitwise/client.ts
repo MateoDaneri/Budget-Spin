@@ -18,6 +18,7 @@ export type SplitwiseExpense = {
   owed: string | null;
   payment: boolean;
   deleted: boolean;
+  counterpartyId?: number | null;
 };
 
 export type SplitwiseBalance = { person: string; currency: string; amount: string };
@@ -97,20 +98,41 @@ export async function getSplitwiseExpenses(token: string | undefined, fetcher: t
   return parseExpenses(body.expenses, current.id as number);
 }
 
+function isPositiveMoney(value: unknown): boolean {
+  return typeof value === "string" && (/^\d{1,15}$/.test(value) || /^\d{1,15}\.\d{1,2}$/.test(value)) && /[1-9]/.test(value);
+}
+
+function isZeroMoney(value: string | null): boolean {
+  return value !== null && (/^0{1,15}$/.test(value) || /^0{1,15}\.0{1,2}$/.test(value));
+}
+
 function parseExpenses(expenses: unknown[], accountId: number): SplitwiseExpense[] {
   return expenses.map((value: unknown) => {
     const expense = object(value);
     if (!Number.isSafeInteger(expense.id) || (expense.id as number) <= 0 || typeof expense.date !== "string" || Number.isNaN(Date.parse(expense.date)) ||
         typeof expense.description !== "string" || typeof expense.currency_code !== "string" || !/^[A-Z]{3}$/.test(expense.currency_code) ||
         !Array.isArray(expense.users) || typeof expense.payment !== "boolean" || (expense.deleted_at !== null && typeof expense.deleted_at !== "string")) throw new SplitwiseError("unavailable");
-    const matching = expense.users.map(object).filter((share) => share.user_id === accountId);
+    const shares = expense.users.map(object);
+    const matching = shares.filter((share) => share.user_id === accountId);
     if (matching.length > 1) throw new SplitwiseError("unavailable");
+    const paid = matching.length ? money(matching[0].paid_share, true) : null;
+    const owed = matching.length ? money(matching[0].owed_share, true) : null;
+    const deleted = Boolean(expense.deleted_at);
+    let counterpartyId: number | null = null;
+    if (expense.payment && !deleted && isPositiveMoney(paid) && isZeroMoney(owed)) {
+      const recipients = shares.filter(
+        (share) =>
+          share.user_id !== accountId &&
+          Number.isSafeInteger(share.user_id) &&
+          (share.user_id as number) > 0 &&
+          isPositiveMoney(share.owed_share)
+      );
+      if (recipients.length === 1) counterpartyId = recipients[0].user_id as number;
+    }
     return {
       id: expense.id as number, date: expense.date, description: expense.description,
       currency: expense.currency_code, total: money(expense.cost, true),
-      paid: matching.length ? money(matching[0].paid_share, true) : null,
-      owed: matching.length ? money(matching[0].owed_share, true) : null,
-      payment: expense.payment, deleted: Boolean(expense.deleted_at)
+      paid, owed, payment: expense.payment, deleted, counterpartyId
     };
   });
 }

@@ -8,7 +8,7 @@ import { getSplitwiseSnapshot } from "@/src/splitwise/client";
 import { listPairExclusions, listSplitwiseImports, saveSplitwiseSnapshot, setPairExclusion, setSplitwiseCategory } from "@/src/splitwise/store";
 
 let dbPath: string;
-const item = { id: 1, date: "2026-01-01T00:00:00Z", description: "Shared", currency: "USD", total: "20.00", paid: "20.00", owed: "8.00", payment: false, deleted: false };
+const item = { id: 1, date: "2026-01-01T00:00:00Z", description: "Shared", currency: "USD", total: "20.00", paid: "20.00", owed: "8.00", payment: false, deleted: false, counterpartyId: null };
 beforeEach(() => { dbPath = path.join(os.tmpdir(), `splitwise-${crypto.randomUUID()}.sqlite`); process.env.DATABASE_PATH = dbPath; closeDb(); });
 afterEach(() => { closeDb(); for (const suffix of ["", "-shm", "-wal"]) fs.rmSync(dbPath + suffix, { force: true }); delete process.env.DATABASE_PATH; });
 

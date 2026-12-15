@@ -10,7 +10,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 describe("Splitwise read-only client", () => {
   it("loads the authenticated user's share with bounded GET requests and no caching", async () => {
     const fetcher = mockFetch(json({ user: { id: 5 } }), json({ expenses: [expense] }));
-    expect(await getSplitwiseExpenses("secret", fetcher)).toEqual([{ id: 10, date: expense.date, description: "Lunch", total: "25.00", currency: "USD", paid: "25.00", owed: "12.50", payment: false, deleted: false }]);
+    expect(await getSplitwiseExpenses("secret", fetcher)).toEqual([{ id: 10, date: expense.date, description: "Lunch", total: "25.00", currency: "USD", paid: "25.00", owed: "12.50", payment: false, deleted: false, counterpartyId: null }]);
     const calls = vi.mocked(fetcher).mock.calls;
     expect(calls).toHaveLength(2);
     expect(String(calls[1][0])).toBe("https://secure.splitwise.com/api/v3.0/get_expenses?limit=20");
