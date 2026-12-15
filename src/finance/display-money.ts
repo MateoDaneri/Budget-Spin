@@ -1,5 +1,5 @@
 import type { Currency } from "@/src/db/repository";
-import { fetchLatestFxRate } from "./fx-rate";
+import { resolveAutoFxRate } from "./fx-resolver";
 import { formatMoney, toBaseMinor } from "./money";
 
 export type DisplayMoneyValue = {
@@ -13,12 +13,23 @@ export type DisplayMoneyContext = {
   usdToUyuDate?: string | null;
 };
 
-export async function getDisplayMoneyContext(currencies: Currency[]): Promise<DisplayMoneyContext> {
+export async function getDisplayMoneyContext(
+  currencies: Currency[],
+  preResolvedUsdToUyu?: { rate: number | null; date?: string | null }
+): Promise<DisplayMoneyContext> {
+  if (preResolvedUsdToUyu !== undefined) {
+    return {
+      currencies,
+      usdToUyuRate: preResolvedUsdToUyu.rate,
+      usdToUyuDate: preResolvedUsdToUyu.date ?? null
+    };
+  }
+
   let usdToUyuRate: number | null = null;
   let usdToUyuDate: string | null = null;
 
   try {
-    const latest = await fetchLatestFxRate("USD", "UYU");
+    const latest = await resolveAutoFxRate({ base: "USD", quote: "UYU", direction: "expense" });
     usdToUyuRate = latest.rate;
     usdToUyuDate = latest.date;
   } catch {

@@ -355,3 +355,13 @@ Outgoing bank transfers (`kind = 'transfer_out'`) remain excluded from spending 
   - If USD activity is non-zero and FX is unavailable, unified totals return `null` instead of fabricating a sum, falling back to native per-currency figures.
   - When at least one opening balance is configured, `unifiedBalancePosition` tracks anchored currencies from their own `asOfDate` and any unanchored `UYU`/`USD` currency's net movements strictly in `(earliestAsOfDate, today]` so Total balance reflects both UYU and USD flows.
   - `buildUnifiedSpendingOverview` computes `selectedMonthTotalUyuMinor` as the exact sum of category UYU amounts so the Hero "Spent this month" card and the "Where your money went" donut reconcile to the cent.
+
+## Automatic historical FX (Itaú Link + Frankfurter backfill, migration `0012`)
+
+Implemented in `src/db/fx-rates.ts`, `src/finance/fx-rate.ts`, and `src/finance/fx-resolver.ts`. Manual `fx_rate_to_base` is now **optional** across Commitments, Income, and Plans (`NULL` = Automatic historical FX; a positive number acts as an explicit manual override). Migration `0012_fx_rates_history` creates the `fx_rates` table and resets existing hardcoded FX overrides to `NULL`.
+
+- **Primary source (Itaú Uruguay first-party XML):** `fetchItauUruguayRates()` fetches `https://www.itau.com.uy/inst/aci/cotiz.xml` (5 s timeout, ≤ 16 KB body limit, strict allowlisted tag extraction with zero XML entity expansion) and snapshots daily quotes into `fx_rates` at most once every 2 hours:
+  - `LINK` (`itau_link`) for `USD → UYU` (the online Itaú Link rate applied to payments): **sell rate (`venta`)** is used for expenses/commitments/plans and **buy rate (`compra`)** is used for USD income.
+  - `US.D` (`itau`) as secondary USD pizarra quote; `EUR` and `CRUZ` (`BRL`) as Itaú pizarra quotes.
+  - `ARGP` (`ARS`) is intentionally skipped because Itaú's physical banknote spread (`0.02 / 0.20`) is ~10× wider than card/interbank ARS; `ARS` resolves via Frankfurter.
+- **Historical backfill & offline resilience:** When viewing past months (`month < currentMonth`, anchored at month-end) or currencies not covered by Itaú, `ensureHistoricalFxRate()` checks `fx_rates` first (preferring stored Itaú snapshots on or within 5 days before the anchor date), backfills once from `api.frankfurter.dev/v2/rate/{base}/{quote}?date=YYYY-MM-DD`, and persists the quote to SQLite. If offline, it falls back cleanly to the nearest cached quote without throwing.

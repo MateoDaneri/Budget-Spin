@@ -621,6 +621,41 @@ describe("versioned SQLite migrations", () => {
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
+  it("creates fx_rates history table and switches existing rows to automatic FX (NULL) in 0012", () => {
+    migrate();
+    const db = getDb();
+    const ts = "2026-12-15T12:00:00.000Z";
+    const expenseCat = listCategories("expense", true)[0]!;
+
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0012_fx_rates_history'").run();
+    db.prepare(`
+      INSERT INTO commitments (
+        user_id, name, payment_mode, budget_role, category_id, currency_code, amount_minor,
+        fx_rate_to_base, frequency, start_date, is_active, is_card_payment, created_at, updated_at
+      ) VALUES (?, 'Legacy USD FX', 'automatic', 'committed', ?, 'USD', 30200, 4000, 'monthly', '2026-01-01', 1, 0, ?, ?)
+    `).run(LOCAL_USER_ID, expenseCat.id, ts, ts);
+
+    migrate();
+
+    const row = db
+      .prepare("SELECT fx_rate_to_base FROM commitments WHERE user_id = ? AND name = 'Legacy USD FX'")
+      .get(LOCAL_USER_ID) as { fx_rate_to_base: number | null };
+    expect(row.fx_rate_to_base).toBeNull();
+
+    // Verify fx_rates constraints accept valid quotes and reject invalid source/rate.
+    db.prepare(`
+      INSERT INTO fx_rates (rate_date, base_currency, quote_currency, buy_rate, sell_rate, rate, source, fetched_at)
+      VALUES ('2026-12-15', 'USD', 'UYU', 40.9, 42.6, 42.6, 'itau_link', ?)
+    `).run(ts);
+    expect(() =>
+      db.prepare(`
+        INSERT INTO fx_rates (rate_date, base_currency, quote_currency, rate, source, fetched_at)
+        VALUES ('2026-12-15', 'USD', 'UYU', -1, 'itau_link', ?)
+      `).run(ts)
+    ).toThrow();
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+
   it("fails closed with MigrationChecksumError when a recorded checksum drifts", () => {
     migrate();
     const db = getDb();

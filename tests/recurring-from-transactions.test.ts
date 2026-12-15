@@ -160,19 +160,29 @@ describe("make recurring", () => {
     expect(listContacts()).toEqual([]);
   });
 
-  it("rejects missing FX for a foreign currency, an income category, a bad id and an empty name", async () => {
+  it("rejects invalid FX, an income category, a bad id and an empty name, and allows omitted FX (Auto FX)", async () => {
     const id = movement("<a@example.test>");
     const income = listCategories("income")[0].id;
     const cases: Array<Record<string, string | number>> = [
-      { id, name: "S", categoryId: subscriptions() },
       { id, name: "S", categoryId: income, fxRateToBase: "40" },
       { id: 99999, name: "S", categoryId: subscriptions(), fxRateToBase: "40" },
       { id, name: "  ", categoryId: subscriptions(), fxRateToBase: "40" },
-      { id, name: "S", categoryId: subscriptions(), fxRateToBase: "abc" }
+      { id, name: "S", categoryId: subscriptions(), fxRateToBase: "abc" },
+      { id, name: "S", categoryId: subscriptions(), fxRateToBase: "-5" }
     ];
     for (const fields of cases) {
       expect(await redirectedTo(makeRecurringAction(form(fields)))).toBe("/transactions?error=Could+not+make+recurring.");
     }
     expect(listRecurringExpenses()).toEqual([]);
+
+    // Omitting FX on a foreign currency now succeeds with fxRateToBase: null (Auto FX).
+    expect(await redirectedTo(makeRecurringAction(form({ id, name: "Auto FX Sub", categoryId: subscriptions() })))).toBe(
+      "/transactions"
+    );
+    expect(listRecurringExpenses()[0]).toMatchObject({
+      description: "Auto FX Sub",
+      currencyCode: "USD",
+      fxRateToBase: null
+    });
   });
 });

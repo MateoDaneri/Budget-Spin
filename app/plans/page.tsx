@@ -11,9 +11,10 @@ import {
   listTransactions
 } from "@/src/db/repository";
 import { detectCardBilledCommitmentIds } from "@/src/finance/commitments";
-import { currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
+import { currentMonthKey, dateOnly, formatMonthLabel } from "@/src/finance/dates";
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
-import { calculatePlanProjection } from "@/src/finance/plans";
+import { resolveMonthFxLookup } from "@/src/finance/fx-resolver";
+import { calculatePlanProjection, monthsInclusive } from "@/src/finance/plans";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,6 @@ export default async function PlansPage({ searchParams }: Props) {
 
   const currencies = listCurrencies();
   const baseCurrency = getBaseCurrency();
-  const displayMoneyContext = await getDisplayMoneyContext(currencies);
   const plans = listFinancialPlans();
   const items = listPlanItems();
   const incomes = listIncomeItems();
@@ -39,7 +39,22 @@ export default async function PlansPage({ searchParams }: Props) {
     transactions: listTransactions(Number.MAX_SAFE_INTEGER),
     ownDestinations
   });
+  const today = dateOnly(new Date());
   const currentMonth = currentMonthKey();
+  const allPlanMonths = [
+    currentMonth,
+    ...plans.flatMap((plan) => monthsInclusive(currentMonth, plan.targetDate.slice(0, 7)))
+  ];
+  const fxLookup = await resolveMonthFxLookup({
+    months: allPlanMonths,
+    currencies,
+    baseCurrencyCode: baseCurrency.code,
+    today
+  });
+  const displayMoneyContext = await getDisplayMoneyContext(currencies, {
+    rate: fxLookup.latestAutoHints.USD?.rate ?? null,
+    date: fxLookup.latestAutoHints.USD?.date ?? null
+  });
 
   const planViews: PlanCardView[] = plans.map((plan) => {
     const planItems = items.filter((item) => item.planId === plan.id);
@@ -51,7 +66,8 @@ export default async function PlansPage({ searchParams }: Props) {
       cardBilledIds,
       currencies,
       baseCurrency,
-      currentMonth
+      currentMonth,
+      resolveFxRate: fxLookup.resolveFxRate
     });
 
     const progressPct =
@@ -59,12 +75,21 @@ export default async function PlansPage({ searchParams }: Props) {
         ? Math.min(100, Math.round((projection.itemDoneBaseMinor / projection.targetBaseMinor) * 100))
         : 0;
 
+    const preferredFx =
+      plan.fxRateToBase ??
+      fxLookup.resolveFxRate({
+        currencyCode: plan.currencyCode,
+        baseCurrencyCode: baseCurrency.code,
+        month: currentMonth,
+        direction: "expense"
+      });
+
     const fmt = (amountMinor: number) =>
       formatDisplayMoneyFromBase({
         amountMinor,
         baseCurrency,
         preferredCurrencyCode: plan.currencyCode,
-        preferredFxRateToBase: plan.fxRateToBase,
+        preferredFxRateToBase: preferredFx,
         context: displayMoneyContext
       });
 
@@ -95,6 +120,7 @@ export default async function PlansPage({ searchParams }: Props) {
       plans={planViews}
       currencies={currencies}
       baseCurrencyCode={baseCurrency.code}
+      autoFxHints={fxLookup.latestAutoHints}
       errorBanner={errorBanner}
     />
   );

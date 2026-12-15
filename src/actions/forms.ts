@@ -330,7 +330,7 @@ function parseFxRate(value: FormDataEntryValue | null, currencyCode: string, bas
   const label = `FX rate from ${currencyCode} to ${baseCurrencyCode}`;
   const raw = optionalString(value);
   if (!raw) {
-    throw new FormError("invalid-fx-rate", label);
+    return null;
   }
 
   const parsed = Number(raw.replace(",", "."));

@@ -673,6 +673,27 @@ export const commitmentPaymentLinks = sqliteTable(
   ]
 );
 
+/** Daily historical FX quotes (Itaú Uruguay snapshots + Frankfurter backfill). */
+export const fxRates = sqliteTable(
+  "fx_rates",
+  {
+    rateDate: text("rate_date").notNull(),
+    baseCurrency: text("base_currency").notNull(),
+    quoteCurrency: text("quote_currency").notNull(),
+    buyRate: real("buy_rate"),
+    sellRate: real("sell_rate"),
+    rate: real("rate").notNull(),
+    source: text("source", { enum: ["itau_link", "itau", "frankfurter"] }).notNull(),
+    fetchedAt: text("fetched_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.rateDate, table.baseCurrency, table.quoteCurrency, table.source] }),
+    index("fx_rates_pair_date_idx").on(table.baseCurrency, table.quoteCurrency, table.rateDate),
+    rule("fx_rates_rate_check", "rate > 0"),
+    rule("fx_rates_source_check", "source IN ('itau_link', 'itau', 'frankfurter')")
+  ]
+);
+
 /** Migration ledger, owned by src/db/migrator.ts. `checksum` is NULL for rows written before it existed. */
 export const schemaMigrations = sqliteTable("schema_migrations", {
   name: text("name").primaryKey(),

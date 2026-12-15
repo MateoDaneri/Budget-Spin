@@ -1,6 +1,7 @@
 import type { Currency, FinancialPlan, IncomeItem, PlanItem } from "@/src/db/repository";
 import { deductCardBilledCommitments, type BudgetedCommitment } from "./commitments";
 import { addMonths, currentMonthKey } from "./dates";
+import type { FxRateResolver } from "./fx-resolver";
 import { calculateMonthMetrics } from "./metrics";
 import { toBaseMinor } from "./money";
 
@@ -36,6 +37,7 @@ export function calculatePlanProjection(input: {
   currencies: Currency[];
   baseCurrency: Currency;
   currentMonth?: string;
+  resolveFxRate?: FxRateResolver;
 }): PlanProjection {
   const currentMonth = input.currentMonth ?? currentMonthKey();
   const targetMonth = input.plan.targetDate.slice(0, 7);
@@ -47,10 +49,26 @@ export function calculatePlanProjection(input: {
       fxRateToBase: input.plan.fxRateToBase
     },
     input.currencies,
-    input.baseCurrency
+    input.baseCurrency,
+    currentMonth,
+    input.resolveFxRate
   );
-  const itemPlannedBaseMinor = sumItems(input.items, input.currencies, input.baseCurrency, false);
-  const itemDoneBaseMinor = sumItems(input.items, input.currencies, input.baseCurrency, true);
+  const itemPlannedBaseMinor = sumItems(
+    input.items,
+    input.currencies,
+    input.baseCurrency,
+    false,
+    currentMonth,
+    input.resolveFxRate
+  );
+  const itemDoneBaseMinor = sumItems(
+    input.items,
+    input.currencies,
+    input.baseCurrency,
+    true,
+    currentMonth,
+    input.resolveFxRate
+  );
   const remainingBaseMinor = Math.max(targetBaseMinor - itemDoneBaseMinor, 0);
   const monthlyRequiredBaseMinor =
     monthsToTarget.length > 0 ? Math.ceil(remainingBaseMinor / monthsToTarget.length) : remainingBaseMinor;
@@ -72,7 +90,8 @@ export function calculatePlanProjection(input: {
       incomes: input.incomes,
       expenses: monthExpenses,
       currencies: input.currencies,
-      baseCurrency: input.baseCurrency
+      baseCurrency: input.baseCurrency,
+      resolveFxRate: input.resolveFxRate
     });
     committedAvailableBaseMinor += metrics.netBaseMinor;
     withOptionalAvailableBaseMinor += metrics.netWithOptionalBaseMinor;
@@ -117,13 +136,20 @@ export function monthsInclusive(startMonth: string, endMonth: string) {
   return months;
 }
 
-function sumItems(items: PlanItem[], currencies: Currency[], baseCurrency: Currency, doneOnly: boolean) {
+function sumItems(
+  items: PlanItem[],
+  currencies: Currency[],
+  baseCurrency: Currency,
+  doneOnly: boolean,
+  month: string,
+  resolveFxRate?: FxRateResolver
+) {
   return items.reduce((total, item) => {
     if (doneOnly && !item.isDone) {
       return total;
     }
 
-    return total + convertAmountToBase(item, currencies, baseCurrency);
+    return total + convertAmountToBase(item, currencies, baseCurrency, month, resolveFxRate);
   }, 0);
 }
 
@@ -134,18 +160,34 @@ function convertAmountToBase(
     fxRateToBase: number | null;
   },
   currencies: Currency[],
-  baseCurrency: Currency
+  baseCurrency: Currency,
+  month: string,
+  resolveFxRate?: FxRateResolver
 ) {
   const currency = currencies.find((item) => item.code === value.currencyCode);
   if (!currency) {
     throw new Error(`Unknown currency: ${value.currencyCode}`);
   }
 
+  const effectiveFx =
+    value.fxRateToBase ??
+    resolveFxRate?.({
+      currencyCode: value.currencyCode,
+      baseCurrencyCode: baseCurrency.code,
+      month,
+      direction: "expense"
+    }) ??
+    null;
+
+  if (currency.code !== baseCurrency.code && effectiveFx === null && resolveFxRate) {
+    return 0;
+  }
+
   return toBaseMinor({
     amountMinor: value.amountMinor,
     currency,
     baseCurrency,
-    fxRateToBase: value.fxRateToBase
+    fxRateToBase: effectiveFx
   });
 }
 

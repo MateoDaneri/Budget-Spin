@@ -85,7 +85,7 @@ function parsePositiveAmount(raw: string, minorUnit: number): number {
 function parseFx(raw: string | null | undefined, currencyCode: string, baseCode: string): number | null {
   if (currencyCode === baseCode) return null;
   const trimmed = (raw ?? "").trim();
-  if (!trimmed) throw new FormError("invalid-fx-rate");
+  if (!trimmed) return null;
   const n = Number(trimmed.replace(",", "."));
   if (!Number.isFinite(n) || n <= 0) throw new FormError("invalid-fx-rate");
   return n;

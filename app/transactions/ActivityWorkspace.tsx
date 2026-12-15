@@ -1238,14 +1238,13 @@ function TransactionInspector({
               {t.currencyCode !== baseCurrencyCode && trackRole !== "not_budgeted" ? (
                 <div className="field">
                   <label>
-                    FX rate ({t.currencyCode} → {baseCurrencyCode})
+                    FX override ({t.currencyCode} → {baseCurrencyCode}, optional)
                   </label>
                   <input
                     inputMode="decimal"
                     value={trackFx}
                     onChange={(e) => setTrackFx(e.target.value)}
-                    placeholder="40.00"
-                    required
+                    placeholder="Auto (Itaú / historical)"
                   />
                 </div>
               ) : null}
