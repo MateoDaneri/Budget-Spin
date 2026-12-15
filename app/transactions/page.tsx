@@ -3,8 +3,11 @@ import { SplitwiseActivity } from "@/app/splitwise/Activity";
 import {
   ActivityWorkspace,
   type ActivityConfirmedPair,
+  type ActivityExcludedSettlement,
   type ActivityPairSuggestion,
   type ActivityRejectedPair,
+  type ActivitySettlementLink,
+  type ActivityStaleSettlement,
   type ActivityTab,
   type ActivityTransactionRow,
   type BankFilter
@@ -27,9 +30,17 @@ import { calculateActualMonth, suggestPairs } from "@/src/finance/actual-spendin
 import { matchesObservationalRule } from "@/src/finance/commitments";
 import { currentMonthKey, formatMonthLabel } from "@/src/finance/dates";
 import { formatMoney } from "@/src/finance/money";
+import { matchSplitwiseSettlements } from "@/src/finance/splitwise-settlements";
 import { getSplitwiseBalances, SplitwiseError, type SplitwiseBalance } from "@/src/splitwise/client";
 import { splitwiseCredential } from "@/src/splitwise/credential";
-import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
+import {
+  listPairConfirmations,
+  listPairExclusions,
+  listSettlementExclusions,
+  listSettlementLinks,
+  listSplitwiseCounterparties,
+  listSplitwiseImports
+} from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
 
@@ -73,12 +84,91 @@ export default async function TransactionsPage({ searchParams }: Props) {
     return unit ? formatMoney(amountMinor, unit) : `${currencyCode} ${amountMinor}`;
   };
 
-  // Bank & Receipts data (latest 200).
-  const latestTxns = listTransactions(200);
+  const formatSignedDelta = (currencyCode: string, deltaMinor: number): string | null => {
+    if (deltaMinor === 0) return null;
+    const sign = deltaMinor > 0 ? "+" : "-";
+    return `${sign}${showAmount(currencyCode, Math.abs(deltaMinor))}`;
+  };
+
+  // Load all bank transactions + local Splitwise imports for settlement matching (pure SQLite reads).
+  const allTxns = listTransactions(Number.MAX_SAFE_INTEGER);
+  const latestTxns = allTxns.slice(0, 200);
   const activeCommitments = listCommitments(false);
   const commitmentById = new Map(activeCommitments.map((c) => [c.id, c]));
   const activeRules = listCommitmentRules().filter((r) => r.isActive && commitmentById.has(r.commitmentId));
-  const linkByTxnId = new Map(listCommitmentPaymentLinks().map((l) => [l.transactionId, l]));
+  const commitmentLinks = listCommitmentPaymentLinks();
+  const linkByTxnId = new Map(commitmentLinks.map((l) => [l.transactionId, l]));
+  const committedTransferIds = new Set(commitmentLinks.map((l) => l.transactionId));
+
+  const imported = listSplitwiseImports(Number.MAX_SAFE_INTEGER);
+  const minorUnits = new Map(currencies.map((c) => [c.code, c.minorUnit]));
+  const counterparties = listSplitwiseCounterparties();
+  const storedSettlementLinks = listSettlementLinks();
+  const storedSettlementExclusions = listSettlementExclusions();
+
+  const { matches: matchedSettlements, staleConfirmations: staleSettlementRefs } = matchSplitwiseSettlements({
+    bank: allTxns,
+    shared: imported.expenses,
+    minorUnits,
+    contacts,
+    counterparties,
+    confirmations: storedSettlementLinks,
+    exclusions: storedSettlementExclusions,
+    committedTransferIds
+  });
+
+  const txnById = new Map(allTxns.map((t) => [t.id, t]));
+  const splitwiseById = new Map(imported.expenses.map((e) => [e.id, e]));
+
+  const settlementLinks: ActivitySettlementLink[] = matchedSettlements.map((m) => ({
+    bankId: m.bankId,
+    splitwiseId: m.splitwiseId,
+    counterpartyId: m.counterpartyId,
+    kind: m.kind,
+    recipientName: m.recipientName,
+    contactMapped: m.contactMapped,
+    currency: m.currency,
+    splitwiseFormatted: showAmount(m.currency, m.splitwiseMinor),
+    transferFormatted: showAmount(m.currency, m.transferMinor),
+    deltaMinor: m.deltaMinor,
+    deltaFormatted: formatSignedDelta(m.currency, m.deltaMinor),
+    bankDate: m.bankDate,
+    splitwiseDate: m.splitwiseDate,
+    counterpartyBank: m.counterpartyBank,
+    counterpartyLast4: m.counterpartyLast4,
+    splitwiseDescription: m.splitwiseDescription
+  }));
+  const settlementByBankId = new Map(settlementLinks.map((s) => [s.bankId, s]));
+
+  const staleSettlementLinks: ActivityStaleSettlement[] = staleSettlementRefs.map((entry) => {
+    const bankTxn = txnById.get(entry.bankId);
+    const swExp = splitwiseById.get(entry.splitwiseId);
+    return {
+      bankId: entry.bankId,
+      splitwiseId: entry.splitwiseId,
+      bankDescription: bankTxn?.description ?? `Transfer #${entry.bankId}`,
+      splitwiseDescription: swExp?.description ?? `Splitwise #${entry.splitwiseId}`,
+      bankDate: bankTxn ? bankTxn.txnDate.slice(0, 10) : "",
+      amountFormatted: bankTxn ? showAmount(bankTxn.currencyCode, bankTxn.amountMinor) : ""
+    };
+  });
+
+  const excludedSettlements: ActivityExcludedSettlement[] = storedSettlementExclusions.flatMap((entry) => {
+    const bankTxn = txnById.get(entry.bankId);
+    const swExp = splitwiseById.get(entry.splitwiseId);
+    if (!bankTxn || !swExp) return [];
+    return [
+      {
+        bankId: entry.bankId,
+        splitwiseId: entry.splitwiseId,
+        bankDescription: bankTxn.description,
+        splitwiseDescription: swExp.description,
+        bankDate: bankTxn.txnDate.slice(0, 10),
+        splitwiseDate: swExp.date.slice(0, 10),
+        amountFormatted: showAmount(bankTxn.currencyCode, bankTxn.amountMinor)
+      }
+    ];
+  });
 
   const transactionRows: ActivityTransactionRow[] = latestTxns.map((txn) => {
     const link = linkByTxnId.get(txn.id);
@@ -99,21 +189,21 @@ export default async function TransactionsPage({ searchParams }: Props) {
       txn,
       amountFormatted: showAmount(txn.currencyCode, txn.amountMinor),
       contact: txn.counterpartyLast4 ? (contactByLast4.get(txn.counterpartyLast4) ?? null) : null,
-      tracked
+      tracked,
+      settlement: settlementByBankId.get(txn.id) ?? null
     };
   });
 
   // Splitwise data — call getSplitwiseBalances() ONLY when tab === "splitwise" and session verified.
   let splitwiseBalances: SplitwiseBalance[] = [];
   let splitwiseError: string | null = null;
-  let splitwiseSyncedAt: string | null = null;
+  let splitwiseSyncedAt: string | null = imported.syncedAt;
   let splitwiseExpenses: ReturnType<typeof listSplitwiseImports>["expenses"] = [];
   let suggestions: ActivityPairSuggestion[] = [];
   let confirmedPairs: ActivityConfirmedPair[] = [];
   let rejectedPairs: ActivityRejectedPair[] = [];
 
   if (tab === "splitwise") {
-    const imported = listSplitwiseImports(Number.MAX_SAFE_INTEGER);
     splitwiseSyncedAt = imported.syncedAt;
     splitwiseExpenses = imported.expenses;
 
@@ -129,12 +219,9 @@ export default async function TransactionsPage({ searchParams }: Props) {
       }[kind];
     }
 
-    const allTxns = listTransactions(Number.MAX_SAFE_INTEGER);
-    const minorUnits = new Map(currencies.map((c) => [c.code, c.minorUnit]));
     const exclusions = listPairExclusions();
     const confirmations = listPairConfirmations();
-    const linkedTransferIds = new Set(listCommitmentPaymentLinks().map((l) => l.transactionId));
-    const actual = calculateActualMonth(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations, linkedTransferIds);
+    const actual = calculateActualMonth(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations, committedTransferIds);
 
     suggestions = suggestPairs(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations).map((s) => ({
       bankId: s.bankId,
@@ -224,6 +311,9 @@ export default async function TransactionsPage({ searchParams }: Props) {
       suggestions={suggestions}
       confirmedPairs={confirmedPairs}
       rejectedPairs={rejectedPairs}
+      settlementLinks={settlementLinks}
+      staleSettlementLinks={staleSettlementLinks}
+      excludedSettlements={excludedSettlements}
       splitwiseHistorySlot={tab === "splitwise" ? <SplitwiseActivity /> : null}
       errorBanner={errorBanner}
     />
