@@ -281,14 +281,14 @@ summaries cannot be distinguished; each source email remains idempotent by
 Message-ID.
 
 In **Plan vs Observed** (Overview's `Spent vs plan` bar and `/plan-vs-actual`),
-when a currency has both an active budgeted `is_card_payment` commitment and a
-Visa statement due in the selected month, the credit card bucket uses that Visa
-statement total (cash-flow basis) as its Observed figure instead of current-month
-credit card purchases. Current-month credit card purchases (including card-billed
-auto subscriptions) are excluded from the month's Plan vs Observed total and
-surfaced separately under **Accruing for next statement** so there is zero
-double-counting. When no statement due in the selected month exists yet for that
-currency, Plan vs Observed falls back to current-month credit card purchases.
+the credit card bucket always counts itemized credit-card purchases (never the
+statement payment date). When ingested Visa statements provide real closing dates
+(`issued_on`), `resolveCardBillingCycle()` windows credit-card purchases by the
+card's actual billing cycle (e.g. a closing on `2026-12-03` closes November's
+cycle `2026-11-04..2026-12-03`, and December's open cycle starts `2026-12-04`),
+guaranteeing zero overlap and zero gaps across months while non-card spending
+stays on the calendar month. The printed Visa statement total and closing date
+remain informational references only.
 
 ## Unified Commitments: Obligations vs Auto Subscriptions vs Category Budgets
 

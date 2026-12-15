@@ -62,6 +62,7 @@ export type OverviewInspectorData = {
   obligationsOverdue: number;
   visaStatementsCount: number;
   visaSummary: string | null;
+  cardClosedOn?: string | null;
   autoCharged: number;
   autoTotal: number;
   autoPriceChanged: number;
@@ -79,6 +80,7 @@ type Props = {
   currencyCards: OverviewCurrencyCard[];
   attention: OverviewAttentionItem[];
   planBars: OverviewPlanBar[];
+  cardCycleLabel?: string | null;
   spendingReport: MonthlySpendingReport;
   currencies: Currency[];
   expenseCategories: CategoryOption[];
@@ -283,10 +285,14 @@ export function OverviewWorkspace(props: Props) {
 
       {/* Spent vs Plan (links to full-page /plan-vs-actual reconciliation) */}
       <section className="card" aria-label="Spent versus plan">
-        <div className="card-header">
+        <div className="card-header" style={{ flexWrap: "wrap", gap: 8 }}>
           <div>
             <h2 className="card-title">Spent vs plan</h2>
-            <span className="subtle">Open a currency to see exactly which commitments &amp; movements drove the variance</span>
+            <span className="subtle">
+              {props.cardCycleLabel
+                ? `${props.cardCycleLabel} · open a currency for full breakdown`
+                : "Open a currency to see exactly which commitments & movements drove the variance"}
+            </span>
           </div>
           <Link href={`/plan-vs-actual?month=${props.month}`} className="subtle">
             Full comparison →
@@ -440,6 +446,17 @@ export function OverviewWorkspace(props: Props) {
               <span className="insp-kv-label">Overdue</span>
               <Link href={`/commitments?tab=due&month=${props.month}`} className="badge badge-danger">
                 {props.inspector.obligationsOverdue} overdue
+              </Link>
+            </div>
+          ) : null}
+          {props.inspector.cardClosedOn ? (
+            <div className="insp-kv">
+              <span className="insp-kv-label">Card closed</span>
+              <Link
+                href={`/commitments?tab=due&month=${props.month}#visa-statements-title`}
+                className="insp-kv-val mono"
+              >
+                {props.inspector.cardClosedOn}
               </Link>
             </div>
           ) : null}

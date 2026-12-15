@@ -8,7 +8,10 @@ import {
   type Commitment,
   type CommitmentRuleSet
 } from "@/src/finance/commitments";
-import { buildPlanVsActualBreakdowns } from "@/src/finance/plan-vs-actual-breakdown";
+import {
+  buildPlanVsActualBreakdowns,
+  resolveCardBillingCycle
+} from "@/src/finance/plan-vs-actual-breakdown";
 import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
 
 const MINOR_UNITS = new Map<string, number>([
@@ -239,16 +242,14 @@ describe("buildPlanVsActualBreakdowns", () => {
     expect(sumDelta).toBe(uyu.varianceMinor);
 
     // Card bucket captures all credit card purchases (99 + 5,000 + 28,000 - 1,000 = 32,099) vs 30,000 estimate (+2,099)
-    // when no Visa statement is due in the selected month (fallback mode).
+    // when no Visa statement closing dates exist (calendar-month fallback).
     const cardBucket = uyu.buckets.find((b) => b.id === "card")!;
-    expect(cardBucket.usesStatementBasis).toBe(false);
+    expect(cardBucket.cardCycle?.isCycleAligned).toBe(false);
     expect(cardBucket.plannedMinor).toBe(30_000_00);
     expect(cardBucket.observedMinor).toBe(32_099_00);
     expect(cardBucket.deltaMinor).toBe(2_099_00);
     expect(cardBucket.movementCount).toBe(4);
-    expect(cardBucket.accruingCardCount).toBe(0);
     expect(cardBucket.subItems).toHaveLength(2);
-    expect(uyu.accruingCardMovements).toHaveLength(0);
 
     // Unplanned captures debit (4,500) + Splitwise friend-paid (1,200) = 5,700
     const unplannedBucket = uyu.buckets.find((b) => b.id === "unplanned")!;
@@ -342,8 +343,51 @@ describe("buildPlanVsActualBreakdowns", () => {
     expect(unplanned.observedMinor).toBe(2_000_00);
   });
 
-  it("uses Visa statement total (cash-flow basis) for card bucket when due in month, isolates accruing card purchases without double-counting, and reconciles 1:1", () => {
-    const month = "2026-12";
+  it("resolves card billing cycles from real closing dates (issuedOn) with zero overlap and zero gaps", () => {
+    const twoStatements = [
+      { issuedOn: "2026-12-03", dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 },
+      { issuedOn: "2026-11-03", dueDate: "2026-11-14", totalUyuMinor: 28_000_00, totalUsdMinor: 120_00 }
+    ];
+
+    const nov = resolveCardBillingCycle("2026-11", twoStatements);
+    expect(nov.isCycleAligned).toBe(true);
+    expect(nov.isClosed).toBe(true);
+    expect(nov.startDate).toBe("2026-11-04");
+    expect(nov.endDate).toBe("2026-12-03");
+    expect(nov.closedOn).toBe("2026-12-03");
+    expect(nov.lastClosedOn).toBe("2026-11-03");
+    expect(nov.needsPrevMonth).toBe(false);
+    expect(nov.needsNextMonth).toBe(true);
+
+    const dec = resolveCardBillingCycle("2026-12", twoStatements);
+    expect(dec.isCycleAligned).toBe(true);
+    expect(dec.isClosed).toBe(false);
+    expect(dec.startDate).toBe("2026-12-04");
+    expect(dec.endDate).toBe("2026-12-31");
+    expect(dec.closedOn).toBeNull();
+    expect(dec.lastClosedOn).toBe("2026-12-03");
+    expect(dec.needsPrevMonth).toBe(false);
+    expect(dec.needsNextMonth).toBe(false);
+
+    // Single statement only: Nov covers 2026-11-01..2026-12-03 (no gap), Dec starts 2026-12-04 (no overlap)
+    const novSingle = resolveCardBillingCycle("2026-11", [twoStatements[0]]);
+    expect(novSingle.startDate).toBe("2026-11-01");
+    expect(novSingle.endDate).toBe("2026-12-03");
+
+    // Late-month closing day (> 15): closes the same spending month and pulls spillover from previous month
+    const lateStatements = [
+      { issuedOn: "2026-12-25", dueDate: "2027-01-05", totalUyuMinor: 25_000_00, totalUsdMinor: null },
+      { issuedOn: "2026-11-25", dueDate: "2026-12-05", totalUyuMinor: 20_000_00, totalUsdMinor: null }
+    ];
+    const decLate = resolveCardBillingCycle("2026-12", lateStatements);
+    expect(decLate.startDate).toBe("2026-11-26");
+    expect(decLate.endDate).toBe("2026-12-25");
+    expect(decLate.isClosed).toBe(true);
+    expect(decLate.needsPrevMonth).toBe(true);
+    expect(decLate.needsNextMonth).toBe(false);
+  });
+
+  it("windows credit card purchases by real card closing cycle across months while keeping non-card movements on calendar month", () => {
     const cardCommitment = makeCommitment({
       id: 39,
       name: "Crédito Itaú",
@@ -372,32 +416,47 @@ describe("buildPlanVsActualBreakdowns", () => {
     });
 
     const commitments = [cardCommitment, parkingCommitment, rentNotBudgeted];
-    // Only committed/optional enter budgetedCommitments:
     const budgetedCommitments = [cardCommitment, parkingCommitment].map(toBudgeted);
 
     const transactions: Transaction[] = [
+      // Nov 2 credit purchase -> belonged to Oct cycle (closed 2026-11-03)
+      makeTxn({ id: 870, txnDate: "2026-11-02", description: "Oct Cycle Tail", amountMinor: 4_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
+      // Nov 20 credit purchase -> belongs to Nov cycle (Nov 04 .. Dec 03)
+      makeTxn({ id: 880, txnDate: "2026-11-20", description: "Nov Card Spend", amountMinor: 12_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
+      // Dec 2 credit purchase -> belongs to Nov cycle (on/before 2026-12-03 close!), excluded from Dec
+      makeTxn({ id: 890, txnDate: "2026-12-02", description: "Compra Antes Cierre", amountMinor: 16_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
+      // Dec 6 credit purchase -> belongs to Dec open cycle (after 2026-12-03 close!)
+      makeTxn({ id: 891, txnDate: "2026-12-06", description: "Compra Nuevo Ciclo", amountMinor: 9_500_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
+      // Dec 3 debit purchase -> non-card stays on Dec calendar month!
+      makeTxn({ id: 895, txnDate: "2026-12-03", description: "Panaderia", amountMinor: 800_00, kind: "purchase", paymentMethod: "debit", categoryId: 10 }),
+      // Dec linked transfer & receipt -> non-card stay on Dec calendar month
       makeTxn({ id: 907, txnDate: "2026-12-10", description: "Transfer Estac", amountMinor: 3_900_00, kind: "transfer_out", paymentMethod: null, categoryId: 3 }),
       makeTxn({ id: 918, txnDate: "2026-12-12", description: "Alquiler Recibo", amountMinor: 27_500_00, kind: "purchase", source: "itau_receipt", paymentMethod: null, categoryId: 6 }),
-      makeTxn({ id: 890, txnDate: "2026-12-02", description: "Compra Tarjeta", amountMinor: 16_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
-      makeTxn({ id: 895, txnDate: "2026-12-03", description: "Panaderia", amountMinor: 800_00, kind: "purchase", paymentMethod: "debit", categoryId: 10 }),
-      // USD credit purchase in a currency WITHOUT an is_card_payment commitment (must stay on purchase basis)
-      makeTxn({ id: 899, txnDate: "2026-12-04", description: "CLOUD HOST", currencyCode: "USD", amountMinor: 50_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 })
+      // USD credit purchase in a currency WITHOUT an is_card_payment commitment (stays calendar month)
+      makeTxn({ id: 899, txnDate: "2026-12-02", description: "CLOUD HOST", currencyCode: "USD", amountMinor: 50_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 })
     ];
 
     const links = [
-      { commitmentId: 41, month, transactionId: 907, linkSource: "profile" as const, ruleId: 1, linkedAt: "2026-12-14T17:36:46.217Z" },
-      { commitmentId: 2, month, transactionId: 918, linkSource: "receipt" as const, ruleId: null, linkedAt: "2026-12-12T12:00:00.000Z" }
+      { commitmentId: 41, month: "2026-12", transactionId: 907, linkSource: "profile" as const, ruleId: 1, linkedAt: "2026-12-14T17:36:46.217Z" },
+      { commitmentId: 2, month: "2026-12", transactionId: 918, linkSource: "receipt" as const, ruleId: null, linkedAt: "2026-12-12T12:00:00.000Z" }
     ];
     const linkedTransferIds = new Set(links.map((l) => l.transactionId));
 
-    const actual = calculateActualMonth(month, transactions, [], MINOR_UNITS, [], [], linkedTransferIds);
-    const commitmentRows = commitmentsForMonth({
-      month,
+    const statements = [
+      { issuedOn: "2026-12-03", dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 },
+      { issuedOn: "2026-11-03", dueDate: "2026-11-14", totalUyuMinor: 28_000_00, totalUsdMinor: 120_00 }
+    ];
+
+    const actualNov = calculateActualMonth("2026-11", transactions, [], MINOR_UNITS, [], [], linkedTransferIds);
+    const actualDec = calculateActualMonth("2026-12", transactions, [], MINOR_UNITS, [], [], linkedTransferIds);
+
+    const decRows = commitmentsForMonth({
+      month: "2026-12",
       today: "2026-12-14",
       commitments,
       cycles: [
-        { commitmentId: 41, month, paidAt: "2026-12-14T17:36:46.217Z" },
-        { commitmentId: 2, month, paidAt: "2026-12-12T12:00:00.000Z" }
+        { commitmentId: 41, month: "2026-12", paidAt: "2026-12-14T17:36:46.217Z" },
+        { commitmentId: 2, month: "2026-12", paidAt: "2026-12-12T12:00:00.000Z" }
       ],
       rules: [],
       links,
@@ -406,12 +465,12 @@ describe("buildPlanVsActualBreakdowns", () => {
       cardPaidDates: ["2026-12-14"]
     });
 
-    const breakdowns = buildPlanVsActualBreakdowns({
-      month,
+    const decBreakdowns = buildPlanVsActualBreakdowns({
+      month: "2026-12",
       budgetedCommitments,
       cardBilledIds: new Set(),
-      commitmentRows,
-      actual,
+      commitmentRows: decRows,
+      actual: actualDec,
       transactions,
       shared: [],
       categories: [
@@ -419,61 +478,79 @@ describe("buildPlanVsActualBreakdowns", () => {
         { id: 6, name: "Housing" },
         { id: 10, name: "Other" }
       ],
-      cardStatements: [
-        { issuedOn: "2026-12-03", dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 }
-      ]
+      cardStatements: statements
     });
 
-    const uyu = breakdowns.find((b) => b.currency === "UYU")!;
-    const usd = breakdowns.find((b) => b.currency === "USD")!;
+    const decUyu = decBreakdowns.find((b) => b.currency === "UYU")!;
+    const decUsd = decBreakdowns.find((b) => b.currency === "USD")!;
 
-    // Exact 1:1 totals reconciliation in UYU using Visa statement (36,434.18) instead of accruing Dec credit purchases (16,000.00):
-    expect(uyu.plannedTotalMinor).toBe(33_900_00);
-    expect(uyu.observedTotalMinor).toBe(3_900_00 + 27_500_00 + 36_434_18 + 800_00);
-    expect(uyu.varianceMinor).toBe(uyu.observedTotalMinor - uyu.plannedTotalMinor);
-    expect(uyu.status).toBe("over");
-    expect(uyu.observedPercent).toBe(100);
-    expect(uyu.plannedPercent).toBeLessThan(100);
-    expect(uyu.buckets.reduce((s, b) => s + b.plannedMinor, 0)).toBe(uyu.plannedTotalMinor);
-    expect(uyu.buckets.reduce((s, b) => s + b.observedMinor, 0)).toBe(uyu.observedTotalMinor);
-    expect(uyu.buckets.reduce((s, b) => s + b.deltaMinor, 0)).toBe(uyu.varianceMinor);
-    expect(uyu.movements.reduce((s, m) => s + m.amountMinor, 0)).toBe(uyu.observedTotalMinor);
+    // Dec card cycle (2026-12-04 .. open) counts ONLY txn 891 ($9,500), NOT txn 890 (Dec 2, closed in Nov)
+    expect(decUyu.plannedTotalMinor).toBe(33_900_00);
+    expect(decUyu.observedTotalMinor).toBe(3_900_00 + 27_500_00 + 9_500_00 + 800_00);
+    expect(decUyu.buckets.reduce((s, b) => s + b.plannedMinor, 0)).toBe(decUyu.plannedTotalMinor);
+    expect(decUyu.buckets.reduce((s, b) => s + b.observedMinor, 0)).toBe(decUyu.observedTotalMinor);
+    expect(decUyu.buckets.reduce((s, b) => s + b.deltaMinor, 0)).toBe(decUyu.varianceMinor);
+    expect(decUyu.movements.reduce((s, m) => s + m.amountMinor, 0)).toBe(decUyu.observedTotalMinor);
 
-    // Estacionamiento linked transfer counts in Observed with $0 variance:
-    const parking = uyu.buckets.find((b) => b.id === "commitment-41")!;
-    expect(parking.observedMinor).toBe(3_900_00);
-    expect(parking.deltaMinor).toBe(0);
-    expect(uyu.movements.find((m) => m.refId === 907)?.paymentMethod).toBe("transfer");
+    const decCard = decUyu.buckets.find((b) => b.id === "card")!;
+    expect(decCard.observedMinor).toBe(9_500_00);
+    expect(decCard.movementCount).toBe(1);
+    expect(decCard.cardCycle?.isCycleAligned).toBe(true);
+    expect(decCard.cardCycle?.isClosed).toBe(false);
+    expect(decCard.cardCycle?.startDate).toBe("2026-12-04");
+    expect(decCard.cardCycle?.lastClosedOn).toBe("2026-12-03");
+    expect(decCard.cardCycle?.previousStatementTotalMinor).toBe(36_434_18);
+    expect(decUyu.movements.some((m) => m.refId === 890)).toBe(false);
+    expect(decUyu.movements.some((m) => m.refId === 891)).toBe(true);
 
-    // Not-budgeted Alquiler appears as its own named bucket instead of anonymous Unplanned:
-    const alquiler = uyu.buckets.find((b) => b.id === "unbudgeted-2")!;
-    expect(alquiler.kind).toBe("unbudgeted");
-    expect(alquiler.name).toBe("Alquiler");
-    expect(alquiler.plannedMinor).toBe(0);
-    expect(alquiler.observedMinor).toBe(27_500_00);
+    // Non-card items on Dec 3/10/12 remain in Dec calendar month:
+    expect(decUyu.buckets.find((b) => b.id === "commitment-41")!.observedMinor).toBe(3_900_00);
+    expect(decUyu.buckets.find((b) => b.id === "unbudgeted-2")!.observedMinor).toBe(27_500_00);
+    expect(decUyu.buckets.find((b) => b.id === "unplanned")!.observedMinor).toBe(800_00);
 
-    // Unplanned contains ONLY the $800 debit purchase:
-    const unplanned = uyu.buckets.find((b) => b.id === "unplanned")!;
-    expect(unplanned.observedMinor).toBe(800_00);
-    expect(unplanned.movementCount).toBe(1);
+    // USD without an is_card_payment commitment stays on calendar month (keeps Dec 2 USD credit txn):
+    expect(decUsd.observedTotalMinor).toBe(50_00);
 
-    // Card bucket uses statement total ($36,434.18 vs $30,000.00 = +$6,434.18) and isolates Dec credit purchases in accruingCardMovements:
-    const card = uyu.buckets.find((b) => b.id === "card")!;
-    expect(card.usesStatementBasis).toBe(true);
-    expect(card.observedMinor).toBe(36_434_18);
-    expect(card.deltaMinor).toBe(6_434_18);
-    expect(card.movementCount).toBe(1);
-    expect(card.statementDueMinor).toBe(36_434_18);
-    expect(card.statementDueDate).toBe("2026-12-14");
-    expect(card.accruingCardMinor).toBe(16_000_00);
-    expect(card.accruingCardCount).toBe(1);
-    expect(uyu.movements.some((m) => m.source === "statement" && m.amountMinor === 36_434_18)).toBe(true);
-    expect(uyu.movements.some((m) => m.refId === 890)).toBe(false);
-    expect(uyu.accruingCardMovements).toHaveLength(1);
-    expect(uyu.accruingCardMovements[0].refId).toBe(890);
+    // Now check November (closed 2026-12-03, window 2026-11-04 .. 2026-12-03):
+    const novRows = commitmentsForMonth({
+      month: "2026-11",
+      today: "2026-12-14",
+      commitments,
+      cycles: [],
+      rules: [],
+      links: [],
+      transactions,
+      ownDestinations: new Set()
+    });
+    const novBreakdowns = buildPlanVsActualBreakdowns({
+      month: "2026-11",
+      budgetedCommitments,
+      cardBilledIds: new Set(),
+      commitmentRows: novRows,
+      actual: actualNov,
+      nextMonthActual: actualDec,
+      transactions,
+      shared: [],
+      categories: [
+        { id: 3, name: "Auto" },
+        { id: 6, name: "Housing" },
+        { id: 10, name: "Other" }
+      ],
+      cardStatements: statements
+    });
+    const novUyu = novBreakdowns.find((b) => b.currency === "UYU")!;
+    const novCard = novUyu.buckets.find((b) => b.id === "card")!;
 
-    // USD has no is_card_payment commitment, so it stays on itemized purchase basis (not statement basis):
-    expect(usd.observedTotalMinor).toBe(50_00);
-    expect(usd.accruingCardMovements).toHaveLength(0);
+    // Nov card cycle includes Nov 20 ($12,000) + Dec 2 ($16,000), and excludes Nov 2 ($4,000) & Dec 6 ($9,500):
+    expect(novCard.observedMinor).toBe(12_000_00 + 16_000_00);
+    expect(novCard.movementCount).toBe(2);
+    expect(novCard.cardCycle?.isClosed).toBe(true);
+    expect(novCard.cardCycle?.closedOn).toBe("2026-12-03");
+    expect(novCard.cardCycle?.startDate).toBe("2026-11-04");
+    expect(novCard.cardCycle?.endDate).toBe("2026-12-03");
+    expect(novCard.cardCycle?.statementTotalMinor).toBe(36_434_18);
+    expect(novCard.cardCycle?.statementDueDate).toBe("2026-12-14");
+    expect(novUyu.observedTotalMinor).toBe(28_000_00);
+    expect(novUyu.movements.reduce((s, m) => s + m.amountMinor, 0)).toBe(novUyu.observedTotalMinor);
   });
 });

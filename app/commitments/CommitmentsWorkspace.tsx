@@ -387,7 +387,7 @@ export function CommitmentsWorkspace(props: Props) {
             {props.visaStatements.map((s) => (
               <div className="list-row" key={s.key} style={{ cursor: "default" }}>
                 <div className="list-row-main">
-                  <div className="list-row-title">Issued {s.issuedOn}</div>
+                  <div className="list-row-title">Closed {s.issuedOn}</div>
                   <div className="list-row-meta">Due {s.dueDate}</div>
                 </div>
                 <div className="list-row-amount">
