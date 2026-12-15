@@ -210,7 +210,7 @@ is no suggestion queue. The owner changes it on `/transactions` or `/splitwise`.
   - Zero new npm packages (native `fetch` to Gemini REST API, default model `gemini-3.5-flash-lite`; API key only in `x-goog-api-key` header with `redirect: "error"`, 30s timeout, single bounded retry on transient 503, and typed 401/403/404/429/503 error codes).
   - Sends only sanitized unique merchant names (max 20/batch, max 60 chars, control/bidi/framing chars stripped) — never amounts, dates, card digits, or raw email excerpts.
   - Closed `enum` `responseSchema` (`temperature: 0`, no tools) + fail-closed server-side validation against submitted IDs, active categories, and `GEMINI_MIN_CONFIDENCE` (default `0.75`).
-  - Updates only `NULL`/`"Other"` rows (never overwrites human edits) and caches accepted decisions in `import_category_rules`. Triggered manually from `/` (`categorizeItauWithGeminiAction`) or opt-in after `runItauIngest` via `GEMINI_AUTO_CATEGORIZE=true`.
+  - Updates only `NULL`/`"Other"` rows (never overwrites human edits), caches accepted decisions in `import_category_rules`, and retroactively applies newly learned rules to historical `NULL`/`"Other"` rows of the same merchant across prior months (`sender_auth = 'pass'` or legacy `NULL`; never `fail`/`none`). Triggered manually from `/` (`categorizeItauWithGeminiAction`) or opt-in after `runItauIngest` via `GEMINI_AUTO_CATEGORIZE=true`.
 - **Limits**: no place-name list, so a trailing location word is removed only
   in the "id then one word" shape; `MERCADO X CENTRO` and `MERCADO X NORTE`
   stay distinct. A name ending in a number after a word collapses to the word
