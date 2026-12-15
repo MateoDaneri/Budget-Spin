@@ -1,4 +1,5 @@
-import { getDb, migrate } from "./client";
+import { getDb } from "./client";
+import { migrate } from "./repository";
 
 export type FxRateSource = "itau_link" | "itau" | "frankfurter";
 
