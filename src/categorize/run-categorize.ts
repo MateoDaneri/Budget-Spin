@@ -47,7 +47,10 @@ function groupKeyForDescription(description: string): string {
  *    locally without calling Gemini.
  * 3. Only sanitized merchant names (max 20 unique merchants per run) are sent.
  * 4. Persistence updates ONLY rows still in NULL/"Other" and stores the learned
- *    rule in `import_category_rules`, so future months are categorized locally.
+ *    rule in `import_category_rules`, then retroactively applies newly learned
+ *    rules to historical NULL/"Other" rows of the same merchant across all
+ *    months (only `sender_auth = 'pass'` or legacy `NULL`; never `fail`/`none`
+ *    and never overwriting human edits).
  */
 export async function categorizeUncategorizedItauMerchants(options?: {
   month?: string;
@@ -219,11 +222,12 @@ export async function categorizeUncategorizedItauMerchants(options?: {
   const batch: GeminiMerchantCandidate[] = [];
   const groupByMerchantId = new Map<
     number,
-    { sampleDescription: string; transactionIds: number[] }
+    { groupKey: string; sampleDescription: string; transactionIds: number[] }
   >();
-  for (const grp of groups.values()) {
+  for (const [groupKey, grp] of groups.entries()) {
     batch.push({ id: grp.merchantId, merchant: grp.sanitized });
     groupByMerchantId.set(grp.merchantId, {
+      groupKey,
       sampleDescription: grp.sampleDescription,
       transactionIds: grp.transactionIds
     });
@@ -240,12 +244,14 @@ export async function categorizeUncategorizedItauMerchants(options?: {
   let categorizedMerchants = 0;
 
   if (accepted.length > 0) {
+    const learnedCategoryByGroupKey = new Map<string, number>();
     db.exec("BEGIN IMMEDIATE");
     try {
       for (const decision of accepted) {
         const group = groupByMerchantId.get(decision.merchantId);
         if (!group) continue;
         rememberImportCategory(group.sampleDescription, decision.categoryId);
+        learnedCategoryByGroupKey.set(group.groupKey, decision.categoryId);
         let groupChanged = 0;
         for (const txnId of group.transactionIds) {
           groupChanged += applyCategoryToRow(txnId, decision.categoryId);
@@ -253,6 +259,41 @@ export async function categorizeUncategorizedItauMerchants(options?: {
         updatedTransactions += groupChanged;
         categorizedMerchants += 1;
       }
+
+      // Retroactively apply newly learned rules to historical NULL/"Other" rows of
+      // the same merchant in other months (preserving human edits and never touching
+      // unauthenticated sender_auth='fail'/'none' rows).
+      if (options?.month && learnedCategoryByGroupKey.size > 0) {
+        const retroParams: Array<string | number> = [LOCAL_USER_ID];
+        if (otherId !== null) retroParams.push(otherId);
+        retroParams.push(options.month);
+        const retroRows = db
+          .prepare(
+            `
+            SELECT t.id, t.description
+            FROM transactions t
+            LEFT JOIN transaction_reviews r ON r.transaction_id = t.id
+            WHERE t.user_id = ?
+              AND t.source = 'itau_email'
+              AND t.kind = 'purchase'
+              AND t.is_refund = 0
+              AND t.is_bill_payment = 0
+              AND (t.sender_auth = 'pass' OR t.sender_auth IS NULL)
+              AND COALESCE(r.decision, t.status) != 'discarded'
+              AND ${categoryClause}
+              AND substr(t.txn_date, 1, 7) != ?
+          `
+          )
+          .all(...retroParams) as Array<{ id: number; description: string }>;
+
+        for (const row of retroRows) {
+          const catId = learnedCategoryByGroupKey.get(groupKeyForDescription(row.description));
+          if (catId !== undefined) {
+            updatedTransactions += applyCategoryToRow(row.id, catId);
+          }
+        }
+      }
+
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
