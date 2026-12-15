@@ -66,9 +66,17 @@ describe("decideAccess", () => {
 });
 
 describe("proxy", () => {
-  it("no longer excludes /api from the matcher", () => {
-    expect(config.matcher).toEqual(["/((?!_next/static|_next/image|favicon.ico).*)"]);
+  it("no longer excludes /api from the matcher and anchors favicon exclusions", () => {
+    expect(config.matcher).toEqual(["/((?!_next/static|_next/image|favicon\\.ico$|favicon\\.svg$).*)"]);
     expect(config.matcher.join("")).not.toContain("api");
+
+    const matcherPattern = /^\/((?!_next\/static|_next\/image|favicon\.ico$|favicon\.svg$).*)$/;
+    expect(matcherPattern.test("/favicon.ico")).toBe(false);
+    expect(matcherPattern.test("/favicon.svg")).toBe(false);
+    expect(matcherPattern.test("/favicon.svg/extra")).toBe(true);
+    expect(matcherPattern.test("/favicon.svg2")).toBe(true);
+    expect(matcherPattern.test("/faviconXsvg")).toBe(true);
+    expect(matcherPattern.test("/api/fx-rate")).toBe(true);
   });
 
   it("answers an unauthenticated API request with 401 JSON, not a redirect", async () => {
