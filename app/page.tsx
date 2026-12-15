@@ -38,6 +38,7 @@ import {
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths } from "@/src/finance/dates";
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
+import { effectiveRateForDirection, resolveMonthFxLookup } from "@/src/finance/fx-resolver";
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
 import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
@@ -69,7 +70,18 @@ export default async function DashboardPage({ searchParams }: Props) {
   const expenseCategories = allExpenseCategories
     .filter((c) => c.isActive)
     .map((c) => ({ id: c.id, name: c.name }));
-  const displayMoneyContext = await getDisplayMoneyContext(currencies);
+  const trendWindow = trailingMonths(month, 6);
+  const fxLookup = await resolveMonthFxLookup({
+    months: [month, ...trendWindow],
+    currencies,
+    baseCurrencyCode: baseCurrency.code,
+    today
+  });
+  const monthUsdQuote = fxLookup.getStoredQuote("USD", month);
+  const displayMoneyContext = await getDisplayMoneyContext(currencies, {
+    rate: monthUsdQuote ? effectiveRateForDirection(monthUsdQuote, "expense") : (fxLookup.latestAutoHints.USD?.rate ?? null),
+    date: monthUsdQuote?.rateDate ?? fxLookup.latestAutoHints.USD?.date ?? null
+  });
   const incomes = listIncomeItems();
   const budgetedCommitments = listBudgetedCommitments();
   const allCommitments = listCommitments(true);
@@ -104,7 +116,8 @@ export default async function DashboardPage({ searchParams }: Props) {
     incomes,
     expenses: adjustedMonthCommitments,
     currencies,
-    baseCurrency
+    baseCurrency,
+    resolveFxRate: fxLookup.resolveFxRate
   });
 
   const actual = calculateActualMonth(
@@ -304,13 +317,14 @@ export default async function DashboardPage({ searchParams }: Props) {
       ? requestedCurrency
       : (spendingReport.reports[0]?.currency ?? baseCurrency.code);
 
-  const trendMetrics = trailingMonths(month, 6).map((m) =>
+  const trendMetrics = trendWindow.map((m) =>
     calculateMonthMetrics({
       month: m,
       incomes,
       expenses: deductCardBilledCommitments({ month: m, budgetedCommitments, cardBilledIds }).adjusted,
       currencies,
-      baseCurrency
+      baseCurrency,
+      resolveFxRate: fxLookup.resolveFxRate
     })
   );
   const maxTrend = Math.max(

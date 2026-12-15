@@ -17,6 +17,7 @@ import {
 } from "@/src/actions/settings";
 import type { Currency, FinancialPlan, PlanItem } from "@/src/db/repository";
 import type { DisplayMoneyValue } from "@/src/finance/display-money";
+import type { ResolvedFxDisplayHint } from "@/src/finance/fx-resolver";
 import { formatMoney, minorToInputValue } from "@/src/finance/money";
 
 export type PlanCardView = {
@@ -44,6 +45,7 @@ type Props = {
   plans: PlanCardView[];
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   errorBanner: string | null;
 };
 
@@ -214,6 +216,7 @@ export function PlansWorkspace(props: Props) {
       key="plan-create"
       currencies={props.currencies}
       baseCurrencyCode={props.baseCurrencyCode}
+      autoFxHints={props.autoFxHints}
       onCancel={() => {
         setCreating(false);
         setMobileOpen(false);
@@ -230,6 +233,7 @@ export function PlansWorkspace(props: Props) {
         existing={activePlan.plan}
         currencies={props.currencies}
         baseCurrencyCode={props.baseCurrencyCode}
+        autoFxHints={props.autoFxHints}
         onCancel={() => setEditing(false)}
         onSaved={() => {
           setEditing(false);
@@ -242,6 +246,7 @@ export function PlansWorkspace(props: Props) {
         view={activePlan}
         currencies={props.currencies}
         baseCurrencyCode={props.baseCurrencyCode}
+        autoFxHints={props.autoFxHints}
         onEdit={() => setEditing(true)}
       />
     )
@@ -268,11 +273,13 @@ function PlanDetailInspector({
   view,
   currencies,
   baseCurrencyCode,
+  autoFxHints,
   onEdit
 }: {
   view: PlanCardView;
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   onEdit: () => void;
 }) {
   const router = useRouter();
@@ -416,10 +423,31 @@ function PlanDetailInspector({
           </div>
           {cur !== baseCurrencyCode ? (
             <div className="field">
-              <label>
-                FX rate ({cur} → {baseCurrencyCode})
-              </label>
-              <input inputMode="decimal" value={fx} onChange={(e) => setFx(e.target.value)} placeholder="40.00" required />
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <label>
+                  FX override ({cur} → {baseCurrencyCode}, optional)
+                </label>
+                {fx.trim() !== "" ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: "0 4px", fontSize: 11.5 }}
+                    onClick={() => setFx("")}
+                  >
+                    Use auto
+                  </button>
+                ) : null}
+              </div>
+              <input
+                inputMode="decimal"
+                value={fx}
+                onChange={(e) => setFx(e.target.value)}
+                placeholder={
+                  autoFxHints?.[cur]
+                    ? `Auto (${autoFxHints[cur].rate} · ${autoFxHints[cur].sourceLabel})`
+                    : "Auto (Itaú / historical)"
+                }
+              />
             </div>
           ) : null}
           <button type="submit" className="btn btn-primary btn-sm" disabled={isPending}>
@@ -441,12 +469,14 @@ function PlanEditorForm({
   existing,
   currencies,
   baseCurrencyCode,
+  autoFxHints,
   onCancel,
   onSaved
 }: {
   existing?: FinancialPlan;
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -531,16 +561,34 @@ function PlanEditorForm({
       </div>
       {currencyCode !== baseCurrencyCode ? (
         <div className="field">
-          <label>
-            FX rate ({currencyCode} → {baseCurrencyCode})
-          </label>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <label>
+              FX override ({currencyCode} → {baseCurrencyCode}, optional)
+            </label>
+            {fxRateRaw.trim() !== "" ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: "0 4px", fontSize: 11.5 }}
+                onClick={() => setFxRateRaw("")}
+              >
+                Use auto
+              </button>
+            ) : null}
+          </div>
           <input
             inputMode="decimal"
             value={fxRateRaw}
             onChange={(e) => setFxRateRaw(e.target.value)}
-            placeholder="40.00"
-            required
+            placeholder={
+              autoFxHints?.[currencyCode]
+                ? `Auto (${autoFxHints[currencyCode].rate} · ${autoFxHints[currencyCode].sourceLabel})`
+                : "Auto (Itaú / historical)"
+            }
           />
+          <span className="subtle" style={{ fontSize: 11.5 }}>
+            Leave blank for automatic historical FX (Itaú Link).
+          </span>
         </div>
       ) : null}
       <div className="field">

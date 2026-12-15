@@ -264,7 +264,7 @@ describe("commitments domain engine & strict vs observational rules", () => {
     const foodCat = listCategories("expense", true).find((c) => c.name === "Food")!;
     const subCat = listCategories("expense", true).find((c) => c.name === "Subscriptions")!;
 
-    // Budgeted USD commitment without FX rate must fail.
+    // Budgeted USD commitment with non-positive manual FX override must fail, while null (Auto FX) is allowed.
     expect(() =>
       saveCommitment({
         name: "Bad FX",
@@ -273,10 +273,23 @@ describe("commitments domain engine & strict vs observational rules", () => {
         categoryId: subCat.id,
         currencyCode: "USD",
         amountMinor: 1000,
-        fxRateToBase: null,
+        fxRateToBase: -5,
         startDate: "2026-01-01"
       })
     ).toThrow(/invalid-fx-rate/);
+
+    const autoFxId = saveCommitment({
+      name: "Auto FX Sub",
+      paymentMode: "automatic",
+      budgetRole: "committed",
+      categoryId: subCat.id,
+      currencyCode: "USD",
+      amountMinor: 500,
+      fxRateToBase: null,
+      startDate: "2026-01-01"
+    });
+    expect(getCommitment(autoFxId)?.fxRateToBase).toBeNull();
+    archiveCommitment(autoFxId);
 
     // Automatic subscription with merchant_prefix rule.
     const autoId = saveCommitment({

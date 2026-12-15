@@ -30,6 +30,7 @@ import {
   type CommitmentRuleStatus,
   type PaymentMode
 } from "@/src/finance/commitments";
+import type { ResolvedFxDisplayHint } from "@/src/finance/fx-resolver";
 import { formatMoney, minorToInputValue } from "@/src/finance/money";
 
 export type CommitmentsTab = "all" | "due" | "auto" | "budgets";
@@ -61,6 +62,7 @@ type Props = {
   items: CommitmentWorkspaceItem[];
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   categories: Array<{ id: number; name: string }>;
   visaStatements: SerializedVisaStatement[];
   cardPaidOn: string[];
@@ -407,6 +409,7 @@ export function CommitmentsWorkspace(props: Props) {
       key="create-new"
       currencies={props.currencies}
       baseCurrencyCode={props.baseCurrencyCode}
+      autoFxHints={props.autoFxHints}
       categories={props.categories}
       onCancel={() => {
         setCreating(false);
@@ -425,6 +428,7 @@ export function CommitmentsWorkspace(props: Props) {
         existing={activeItem.row.commitment}
         currencies={props.currencies}
         baseCurrencyCode={props.baseCurrencyCode}
+        autoFxHints={props.autoFxHints}
         categories={props.categories}
         onCancel={() => setEditing(false)}
         onSaved={() => {
@@ -1013,6 +1017,7 @@ function CommitmentEditorForm({
   existing,
   currencies,
   baseCurrencyCode,
+  autoFxHints,
   categories,
   onCancel,
   onSaved
@@ -1020,6 +1025,7 @@ function CommitmentEditorForm({
   existing?: CommitmentMonthRow["commitment"];
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   categories: Array<{ id: number; name: string }>;
   onCancel: () => void;
   onSaved: (id: number) => void;
@@ -1219,17 +1225,35 @@ function CommitmentEditorForm({
 
       {needsFx ? (
         <div className="field">
-          <label htmlFor="cm-fx">
-            FX rate ({currencyCode} → {baseCurrencyCode})
-          </label>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <label htmlFor="cm-fx">
+              FX override ({currencyCode} → {baseCurrencyCode}, optional)
+            </label>
+            {fxRateRaw.trim() !== "" ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: "0 4px", fontSize: 11.5 }}
+                onClick={() => setFxRateRaw("")}
+              >
+                Use auto
+              </button>
+            ) : null}
+          </div>
           <input
             id="cm-fx"
             inputMode="decimal"
             value={fxRateRaw}
             onChange={(e) => setFxRateRaw(e.target.value)}
-            placeholder="40.00"
-            required={budgetRole !== "not_budgeted"}
+            placeholder={
+              autoFxHints?.[currencyCode]
+                ? `Auto (${autoFxHints[currencyCode].rate} · ${autoFxHints[currencyCode].sourceLabel})`
+                : "Auto (Itaú / historical)"
+            }
           />
+          <span className="subtle" style={{ fontSize: 11.5 }}>
+            Leave blank to use automatic historical FX (Itaú Link sell rate for USD).
+          </span>
         </div>
       ) : null}
 

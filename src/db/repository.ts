@@ -1477,7 +1477,7 @@ export function createRecurringExpenseFromTransaction(input: { transactionId: nu
   if (!category) throw new Error("Invalid category.");
   const base = getBaseCurrency();
   const fxRateToBase = row.currency_code === base.code ? null : input.fxRateToBase;
-  if (row.currency_code !== base.code && !(fxRateToBase && fxRateToBase > 0 && Number.isFinite(fxRateToBase))) throw new Error("FX rate required.");
+  if (fxRateToBase !== null && (!Number.isFinite(fxRateToBase) || fxRateToBase <= 0)) throw new Error("Invalid FX rate.");
   const now = nowIso();
   const result = db.prepare(`
     INSERT INTO recurring_expenses (

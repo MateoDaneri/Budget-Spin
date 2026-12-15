@@ -18,6 +18,7 @@ import {
 } from "@/src/actions/settings";
 import type { Category, Currency, Frequency, IncomeItem } from "@/src/db/repository";
 import type { BalanceAdjustment, OpeningBalance } from "@/src/finance/cash-position";
+import type { ResolvedFxDisplayHint } from "@/src/finance/fx-resolver";
 import { formatMoney } from "@/src/finance/money";
 
 export type SettingsTab = "balance" | "income" | "categories" | "setup";
@@ -26,6 +27,7 @@ type Props = {
   initialTab: SettingsTab;
   currencies: Currency[];
   baseCurrencyCode: string;
+  autoFxHints?: Record<string, ResolvedFxDisplayHint>;
   openings: OpeningBalance[];
   adjustments: BalanceAdjustment[];
   incomes: IncomeItem[];
@@ -486,10 +488,34 @@ export function SettingsWorkspace(props: Props) {
         </div>
         {incCur !== props.baseCurrencyCode ? (
           <div className="field">
-            <label>
-              FX rate ({incCur} → {props.baseCurrencyCode})
-            </label>
-            <input inputMode="decimal" value={incFx} onChange={(e) => setIncFx(e.target.value)} placeholder="40.00" required />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <label>
+                FX override ({incCur} → {props.baseCurrencyCode}, optional)
+              </label>
+              {incFx.trim() !== "" ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: "0 4px", fontSize: 11.5 }}
+                  onClick={() => setIncFx("")}
+                >
+                  Use auto
+                </button>
+              ) : null}
+            </div>
+            <input
+              inputMode="decimal"
+              value={incFx}
+              onChange={(e) => setIncFx(e.target.value)}
+              placeholder={
+                props.autoFxHints?.[incCur]
+                  ? `Auto (${props.autoFxHints[incCur].buyRate ?? props.autoFxHints[incCur].rate} · ${props.autoFxHints[incCur].sourceLabel})`
+                  : "Auto (Itaú / historical)"
+              }
+            />
+            <span className="subtle" style={{ fontSize: 11.5 }}>
+              Leave blank to use automatic historical FX (Itaú Link buy rate for USD income).
+            </span>
           </div>
         ) : null}
         <div className="form-row">

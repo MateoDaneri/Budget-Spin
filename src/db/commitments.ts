@@ -331,7 +331,7 @@ export function saveCommitment(input: SaveCommitmentInput): number {
     }
     if (currencyCode === baseCurrency.code) {
       fxRateToBase = null;
-    } else if (fxRateToBase === null || !Number.isFinite(fxRateToBase) || fxRateToBase <= 0) {
+    } else if (fxRateToBase !== null && (!Number.isFinite(fxRateToBase) || fxRateToBase <= 0)) {
       throw new FormError("invalid-fx-rate", currencyCode);
     }
   } else {
@@ -881,11 +881,7 @@ export function createCommitmentFromTransaction(input: CreateCommitmentFromTrans
 
   const baseCurrency = getBaseCurrency();
   const fxRateToBase = txn.currencyCode === baseCurrency.code ? null : (input.fxRateToBase ?? null);
-  if (input.budgetRole !== "not_budgeted" && txn.currencyCode !== baseCurrency.code) {
-    if (fxRateToBase === null || !Number.isFinite(fxRateToBase) || fxRateToBase <= 0) {
-      throw new FormError("invalid-fx-rate", txn.currencyCode);
-    }
-  } else if (fxRateToBase !== null && (!Number.isFinite(fxRateToBase) || fxRateToBase <= 0)) {
+  if (fxRateToBase !== null && (!Number.isFinite(fxRateToBase) || fxRateToBase <= 0)) {
     throw new FormError("invalid-fx-rate", txn.currencyCode);
   }
 

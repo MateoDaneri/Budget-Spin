@@ -62,9 +62,8 @@ export function CurrencyFxFields({
           throw new Error(payload.error ?? "Could not fetch FX rate.");
         }
 
-        setFxRate(String(payload.rate));
         setState("loaded");
-        setMessage(`Latest ${currencyCode} to ${baseCurrencyCode}: ${payload.rate} (${payload.date}).`);
+        setMessage(`Auto ${currencyCode} → ${baseCurrencyCode}: ${payload.rate} (${payload.date}). Leave blank for automatic historical FX.`);
       } catch (error) {
         if (controller.signal.aborted) {
           return;
@@ -103,7 +102,7 @@ export function CurrencyFxFields({
         </select>
       </div>
       <div className="field">
-        <label htmlFor={fxInputId}>FX to base</label>
+        <label htmlFor={fxInputId}>FX override (optional)</label>
         <input
           aria-describedby={fxHelpId}
           disabled={!needsFx}
@@ -112,14 +111,13 @@ export function CurrencyFxFields({
           min="0"
           name="fxRateToBase"
           onChange={(event) => setFxRate(event.target.value)}
-          placeholder={needsFx ? `auto ${currencyCode} to ${baseCurrencyCode}` : "base currency"}
-          required={needsFx}
+          placeholder={needsFx ? `Auto (${currencyCode} → ${baseCurrencyCode})` : "base currency"}
           step="any"
           type="number"
           value={fxRate}
         />
         <span className={`field-help ${state === "error" ? "field-help-error" : ""}`} id={fxHelpId}>
-          {needsFx ? message || `Required for non-${baseCurrencyCode} amounts.` : "Base currency: no FX rate needed."}
+          {needsFx ? message || "Leave blank to use automatic historical FX (Itaú Link)." : "Base currency: no FX rate needed."}
         </span>
       </div>
     </>

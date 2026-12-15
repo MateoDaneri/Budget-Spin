@@ -1,4 +1,5 @@
 import type { Currency, IncomeItem, RecurringExpense } from "@/src/db/repository";
+import type { FxRateResolver } from "./fx-resolver";
 import { toBaseMinor } from "./money";
 import { countOccurrencesInMonth } from "./recurrence";
 
@@ -21,6 +22,7 @@ export function calculateMonthMetrics(input: {
   expenses: RecurringExpense[];
   currencies: Currency[];
   baseCurrency: Currency;
+  resolveFxRate?: FxRateResolver;
 }): MonthMetrics {
   const currencyByCode = new Map(input.currencies.map((currency) => [currency.code, currency]));
   let incomeBaseMinor = 0;
@@ -41,14 +43,29 @@ export function calculateMonthMetrics(input: {
       endDate: income.endDate,
       month: input.month
     });
+    if (occurrences === 0) {
+      continue;
+    }
     const currency = requireCurrency(currencyByCode, income.currencyCode);
+    const effectiveFx =
+      income.fxRateToBase ??
+      input.resolveFxRate?.({
+        currencyCode: income.currencyCode,
+        baseCurrencyCode: input.baseCurrency.code,
+        month: input.month,
+        direction: "income"
+      }) ??
+      null;
+    if (currency.code !== input.baseCurrency.code && effectiveFx === null && input.resolveFxRate) {
+      continue;
+    }
     incomeBaseMinor +=
       occurrences *
       toBaseMinor({
         amountMinor: income.amountMinor,
         currency,
         baseCurrency: input.baseCurrency,
-        fxRateToBase: income.fxRateToBase
+        fxRateToBase: effectiveFx
       });
   }
 
@@ -64,14 +81,29 @@ export function calculateMonthMetrics(input: {
       endDate: expense.endDate,
       month: input.month
     });
+    if (occurrences === 0) {
+      continue;
+    }
     const currency = requireCurrency(currencyByCode, expense.currencyCode);
+    const effectiveFx =
+      expense.fxRateToBase ??
+      input.resolveFxRate?.({
+        currencyCode: expense.currencyCode,
+        baseCurrencyCode: input.baseCurrency.code,
+        month: input.month,
+        direction: "expense"
+      }) ??
+      null;
+    if (currency.code !== input.baseCurrency.code && effectiveFx === null && input.resolveFxRate) {
+      continue;
+    }
     const amountBaseMinor =
       occurrences *
       toBaseMinor({
         amountMinor: expense.amountMinor,
         currency,
         baseCurrency: input.baseCurrency,
-        fxRateToBase: expense.fxRateToBase
+        fxRateToBase: effectiveFx
       });
 
     if (amountBaseMinor === 0) {

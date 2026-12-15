@@ -12,6 +12,7 @@ import {
   listOpeningBalances
 } from "@/src/db/repository";
 import { dateOnly } from "@/src/finance/dates";
+import { resolveMonthFxLookup } from "@/src/finance/fx-resolver";
 import { listSplitwiseImports } from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
@@ -35,17 +36,26 @@ export default async function SettingsPage({ searchParams }: Props) {
   const statements = latestCardStatementRun();
   const splitwise = listSplitwiseImports(1);
 
+  const today = dateOnly(new Date());
+  const fxLookup = await resolveMonthFxLookup({
+    months: [today.slice(0, 7)],
+    currencies,
+    baseCurrencyCode: baseCurrency.code,
+    today
+  });
+
   return (
     <SettingsWorkspace
       key={initialTab}
       initialTab={initialTab}
       currencies={currencies}
       baseCurrencyCode={baseCurrency.code}
+      autoFxHints={fxLookup.latestAutoHints}
       openings={listOpeningBalances()}
       adjustments={listBalanceAdjustments()}
       incomes={listIncomeItems()}
       categories={listCategories(undefined, false)}
-      today={dateOnly(new Date())}
+      today={today}
       errorBanner={errorBanner}
       syncSummary={[
         {

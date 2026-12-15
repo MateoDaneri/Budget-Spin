@@ -32,6 +32,7 @@ import {
   detectCardBilledCommitmentIds
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths } from "@/src/finance/dates";
+import { resolveMonthFxLookup } from "@/src/finance/fx-resolver";
 import { formatMoney } from "@/src/finance/money";
 import { listPairConfirmations, listPairExclusions, listSettlementLinks, listSplitwiseImports } from "@/src/splitwise/store";
 
@@ -104,9 +105,17 @@ export default async function CommitmentsPage({ searchParams }: Props) {
     cardBilledIds
   });
 
+  const today = dateOnly(new Date());
+  const fxLookup = await resolveMonthFxLookup({
+    months: [month],
+    currencies,
+    baseCurrencyCode: baseCurrency.code,
+    today
+  });
+
   const rows = commitmentsForMonth({
     month,
-    today: dateOnly(new Date()),
+    today,
     commitments,
     cycles,
     rules,
@@ -175,6 +184,7 @@ export default async function CommitmentsPage({ searchParams }: Props) {
       items={items}
       currencies={currencies}
       baseCurrencyCode={baseCurrency.code}
+      autoFxHints={fxLookup.latestAutoHints}
       categories={categories}
       visaStatements={visaStatements}
       cardPaidOn={cardPaidOn}
