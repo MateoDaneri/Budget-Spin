@@ -595,6 +595,108 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     expect(secondSummary.evaluatedMerchants).toBe(0);
   });
 
+  it("retroactively applies newly learned rules to historical NULL/Other rows across prior months while protecting fail/none and manual edits", async () => {
+    migrate();
+    upsertCategory({ name: "Auto", type: "expense" });
+    upsertCategory({ name: "Food", type: "expense" });
+    const cats = listCategories("expense", false);
+    const autoId = cats.find((c) => c.name === "Auto")!.id;
+    const foodId = cats.find((c) => c.name === "Food")!.id;
+
+    // Historical prior-month rows:
+    // 1. Legacy pre-sender_auth (NULL) row of same merchant -> should be updated retroactively.
+    insertImportedTransaction({
+      txnDate: "2026-10-12T12:00:00.000Z",
+      description: "AXION SERV. DEL PARQUE MONTE",
+      currencyCode: "UYU",
+      amountMinor: 200_000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "retro-legacy-null",
+      senderAuth: null
+    });
+    // 2. Prior-month verified row of same merchant -> should be updated retroactively.
+    insertImportedTransaction({
+      txnDate: "2026-11-10T12:00:00.000Z",
+      description: "AXION SERV. DEL PARQUE MONTE",
+      currencyCode: "UYU",
+      amountMinor: 180_000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "retro-prev-pass",
+      senderAuth: "pass"
+    });
+    // 3. Prior-month forged row (sender_auth='fail') of same merchant -> MUST stay in Other.
+    insertImportedTransaction({
+      txnDate: "2026-11-11T12:00:00.000Z",
+      description: "AXION SERV. DEL PARQUE MONTE",
+      currencyCode: "UYU",
+      amountMinor: 50_000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "retro-prev-fail",
+      senderAuth: "fail"
+    });
+    // 4. Prior-month manually categorized row -> MUST keep human choice.
+    insertImportedTransaction({
+      txnDate: "2026-10-15T12:00:00.000Z",
+      description: "AXION SERV. DEL PARQUE MONTE",
+      currencyCode: "UYU",
+      amountMinor: 30_000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "retro-manual",
+      senderAuth: "pass"
+    });
+    // Clear the rule created by setTransactionCategory? We only want to test human edit protection on a row already set before Gemini runs:
+    const manualRow = listTransactions().find((t) => t.messageId === "retro-manual")!;
+    // Set manually on row directly without creating a merchant rule for AXION so Gemini is invoked for 2026-12:
+    const { getDb } = await import("@/src/db/client");
+    getDb().prepare("UPDATE transactions SET category_id = ? WHERE id = ?").run(foodId, manualRow.id);
+
+    // 5. Current-month verified row triggering Gemini:
+    insertImportedTransaction({
+      txnDate: "2026-12-05T12:00:00.000Z",
+      description: "AXION SERV. DEL PARQUE MONTE",
+      currencyCode: "UYU",
+      amountMinor: 210_000,
+      kind: "purchase",
+      source: "itau_email",
+      messageId: "retro-curr-pass",
+      senderAuth: "pass"
+    });
+
+    const fakeFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify([{ merchantId: 1, categoryName: "Auto", confidence: 0.94 }]) }]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+
+    const summary = await categorizeUncategorizedItauMerchants({
+      month: "2026-12",
+      config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
+      fetcher: fakeFetch
+    });
+
+    expect(summary.categorizedMerchants).toBe(1);
+    expect(summary.updatedTransactions).toBe(3); // curr-pass + prev-pass + legacy-null
+    const after = listTransactions();
+    expect(after.find((t) => t.messageId === "retro-curr-pass")?.categoryId).toBe(autoId);
+    expect(after.find((t) => t.messageId === "retro-prev-pass")?.categoryId).toBe(autoId);
+    expect(after.find((t) => t.messageId === "retro-legacy-null")?.categoryId).toBe(autoId);
+    const otherId = listCategories("expense", false).find((c) => c.name.toLowerCase() === "other")!.id;
+    expect(after.find((t) => t.messageId === "retro-prev-fail")?.categoryId).toBe(otherId);
+    expect(after.find((t) => t.messageId === "retro-manual")?.categoryId).toBe(foodId);
+  });
+
   it("enforces authentication and fixed error codes on categorizeItauWithGeminiAction", async () => {
     vi.mocked(getCurrentSession).mockResolvedValueOnce(null);
     expect(await categorizeItauWithGeminiAction({ month: "2026-11" })).toEqual({
