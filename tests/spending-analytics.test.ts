@@ -51,6 +51,7 @@ function makeShared(overrides: Partial<SavedSplitwiseExpense> & { id: number; da
     payment: false,
     deleted: false,
     categoryId: 2,
+    counterpartyId: null,
     ...overrides
   };
 }

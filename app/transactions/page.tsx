@@ -7,6 +7,7 @@ import {
   type ActivityPairSuggestion,
   type ActivityRejectedPair,
   type ActivitySettlementLink,
+  type ActivityStaleSettlement,
   type ActivityTab,
   type ActivityTransactionRow,
   type BankFilter
@@ -105,7 +106,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
   const storedSettlementLinks = listSettlementLinks();
   const storedSettlementExclusions = listSettlementExclusions();
 
-  const { matches: matchedSettlements } = matchSplitwiseSettlements({
+  const { matches: matchedSettlements, staleConfirmations: staleSettlementRefs } = matchSplitwiseSettlements({
     bank: allTxns,
     shared: imported.expenses,
     minorUnits,
@@ -115,6 +116,9 @@ export default async function TransactionsPage({ searchParams }: Props) {
     exclusions: storedSettlementExclusions,
     committedTransferIds
   });
+
+  const txnById = new Map(allTxns.map((t) => [t.id, t]));
+  const splitwiseById = new Map(imported.expenses.map((e) => [e.id, e]));
 
   const settlementLinks: ActivitySettlementLink[] = matchedSettlements.map((m) => ({
     bankId: m.bankId,
@@ -136,9 +140,22 @@ export default async function TransactionsPage({ searchParams }: Props) {
   }));
   const settlementByBankId = new Map(settlementLinks.map((s) => [s.bankId, s]));
 
+  const staleSettlementLinks: ActivityStaleSettlement[] = staleSettlementRefs.map((entry) => {
+    const bankTxn = txnById.get(entry.bankId);
+    const swExp = splitwiseById.get(entry.splitwiseId);
+    return {
+      bankId: entry.bankId,
+      splitwiseId: entry.splitwiseId,
+      bankDescription: bankTxn?.description ?? `Transfer #${entry.bankId}`,
+      splitwiseDescription: swExp?.description ?? `Splitwise #${entry.splitwiseId}`,
+      bankDate: bankTxn ? bankTxn.txnDate.slice(0, 10) : "",
+      amountFormatted: bankTxn ? showAmount(bankTxn.currencyCode, bankTxn.amountMinor) : ""
+    };
+  });
+
   const excludedSettlements: ActivityExcludedSettlement[] = storedSettlementExclusions.flatMap((entry) => {
-    const bankTxn = allTxns.find((t) => t.id === entry.bankId);
-    const swExp = imported.expenses.find((e) => e.id === entry.splitwiseId);
+    const bankTxn = txnById.get(entry.bankId);
+    const swExp = splitwiseById.get(entry.splitwiseId);
     if (!bankTxn || !swExp) return [];
     return [
       {
@@ -295,6 +312,7 @@ export default async function TransactionsPage({ searchParams }: Props) {
       confirmedPairs={confirmedPairs}
       rejectedPairs={rejectedPairs}
       settlementLinks={settlementLinks}
+      staleSettlementLinks={staleSettlementLinks}
       excludedSettlements={excludedSettlements}
       splitwiseHistorySlot={tab === "splitwise" ? <SplitwiseActivity /> : null}
       errorBanner={errorBanner}

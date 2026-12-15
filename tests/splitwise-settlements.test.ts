@@ -299,6 +299,34 @@ describe("confirmableSettlementLink & matchSplitwiseSettlements (pure engine)", 
     expect(result.matches).toHaveLength(2);
     expect(result.matches.every((m) => m.kind === "auto-mapped" && m.contactMapped && m.recipientName === "Alex")).toBe(true);
   });
+
+  it("reports staleConfirmations when a confirmed settlement is deleted or edited out of tolerance", () => {
+    const b1 = makeBank({ id: 1, amountMinor: 100000 });
+    const b2 = makeBank({ id: 2, amountMinor: 100000 });
+
+    const result = matchSplitwiseSettlements({
+      bank: [b1, b2],
+      shared: [
+        makeShared({ id: 10, paid: "1000.00", deleted: true }),
+        makeShared({ id: 20, paid: "5000.00", deleted: false })
+      ],
+      minorUnits: UNITS,
+      contacts: [],
+      counterparties: [],
+      confirmations: [
+        { bankId: 1, splitwiseId: 10 },
+        { bankId: 2, splitwiseId: 20 }
+      ],
+      exclusions: [],
+      committedTransferIds: new Set()
+    });
+
+    expect(result.matches).toEqual([]);
+    expect(result.staleConfirmations).toEqual([
+      { bankId: 1, splitwiseId: 10 },
+      { bankId: 2, splitwiseId: 20 }
+    ]);
+  });
 });
 
 describe("Splitwise client counterpartyId extraction", () => {

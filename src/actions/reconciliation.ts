@@ -111,6 +111,7 @@ export async function confirmSettlementLinkInlineAction(input: {
   recipientName?: string;
 }): Promise<{ ok: true } | { ok: false; errorCode: string }> {
   if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!input || typeof input !== "object") return { ok: false, errorCode: "unexpected" };
   if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
     return { ok: false, errorCode: "not-found" };
   }
@@ -138,6 +139,7 @@ export async function excludeSettlementLinkInlineAction(input: {
   excluded: boolean;
 }): Promise<{ ok: true } | { ok: false; errorCode: string }> {
   if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!input || typeof input !== "object") return { ok: false, errorCode: "unexpected" };
   if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
     return { ok: false, errorCode: "not-found" };
   }
@@ -158,6 +160,7 @@ export async function undoSettlementLinkInlineAction(input: {
   splitwiseId: number;
 }): Promise<{ ok: true } | { ok: false; errorCode: string }> {
   if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!input || typeof input !== "object") return { ok: false, errorCode: "unexpected" };
   if (!isPositiveId(input.bankId) || !isPositiveId(input.splitwiseId)) {
     return { ok: false, errorCode: "not-found" };
   }
