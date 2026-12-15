@@ -121,10 +121,10 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     typeof params.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.day) && params.day.startsWith(month)
       ? params.day
       : null;
-  const validMethods = new Set(["credit", "debit", "transfer", "splitwise"]);
+  const validMethods = new Set(["statement", "credit", "debit", "transfer", "splitwise"]);
   const initialMethod =
     typeof params.method === "string" && validMethods.has(params.method)
-      ? (params.method as "credit" | "debit" | "transfer" | "splitwise")
+      ? (params.method as "statement" | "credit" | "debit" | "transfer" | "splitwise")
       : "all";
 
   return (

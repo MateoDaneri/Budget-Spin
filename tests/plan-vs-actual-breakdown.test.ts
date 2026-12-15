@@ -237,12 +237,16 @@ describe("buildPlanVsActualBreakdowns", () => {
     expect(sumDelta).toBe(uyu.varianceMinor);
 
     // Card bucket captures all credit card purchases (99 + 5,000 + 28,000 - 1,000 = 32,099) vs 30,000 estimate (+2,099)
+    // when no Visa statement is due in the selected month (fallback mode).
     const cardBucket = uyu.buckets.find((b) => b.id === "card")!;
+    expect(cardBucket.usesStatementBasis).toBe(false);
     expect(cardBucket.plannedMinor).toBe(30_000_00);
     expect(cardBucket.observedMinor).toBe(32_099_00);
     expect(cardBucket.deltaMinor).toBe(2_099_00);
     expect(cardBucket.movementCount).toBe(4);
+    expect(cardBucket.accruingCardCount).toBe(0);
     expect(cardBucket.subItems).toHaveLength(2);
+    expect(uyu.accruingCardMovements).toHaveLength(0);
 
     // Unplanned captures debit (4,500) + Splitwise friend-paid (1,200) = 5,700
     const unplannedBucket = uyu.buckets.find((b) => b.id === "unplanned")!;
@@ -336,7 +340,7 @@ describe("buildPlanVsActualBreakdowns", () => {
     expect(unplanned.observedMinor).toBe(2_000_00);
   });
 
-  it("counts linked transfer_out obligations, separates linked not_budgeted commitments by name, and attaches informational card statements", () => {
+  it("uses Visa statement total (cash-flow basis) for card bucket when due in month, isolates accruing card purchases without double-counting, and reconciles 1:1", () => {
     const month = "2026-12";
     const cardCommitment = makeCommitment({
       id: 39,
@@ -373,7 +377,9 @@ describe("buildPlanVsActualBreakdowns", () => {
       makeTxn({ id: 907, txnDate: "2026-12-10", description: "Transfer Estac", amountMinor: 3_900_00, kind: "transfer_out", paymentMethod: null, categoryId: 3 }),
       makeTxn({ id: 918, txnDate: "2026-12-12", description: "Alquiler Recibo", amountMinor: 27_500_00, kind: "purchase", source: "itau_receipt", paymentMethod: null, categoryId: 6 }),
       makeTxn({ id: 890, txnDate: "2026-12-02", description: "Compra Tarjeta", amountMinor: 16_000_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 }),
-      makeTxn({ id: 895, txnDate: "2026-12-03", description: "Panaderia", amountMinor: 800_00, kind: "purchase", paymentMethod: "debit", categoryId: 10 })
+      makeTxn({ id: 895, txnDate: "2026-12-03", description: "Panaderia", amountMinor: 800_00, kind: "purchase", paymentMethod: "debit", categoryId: 10 }),
+      // USD credit purchase in a currency WITHOUT an is_card_payment commitment (must stay on purchase basis)
+      makeTxn({ id: 899, txnDate: "2026-12-04", description: "CLOUD HOST", currencyCode: "USD", amountMinor: 50_00, kind: "purchase", paymentMethod: "credit", categoryId: 10 })
     ];
 
     const links = [
@@ -398,7 +404,7 @@ describe("buildPlanVsActualBreakdowns", () => {
       cardPaidDates: ["2026-12-14"]
     });
 
-    const [uyu] = buildPlanVsActualBreakdowns({
+    const breakdowns = buildPlanVsActualBreakdowns({
       month,
       budgetedCommitments,
       cardBilledIds: new Set(),
@@ -412,15 +418,24 @@ describe("buildPlanVsActualBreakdowns", () => {
         { id: 10, name: "Other" }
       ],
       cardStatements: [
-        { dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 }
+        { issuedOn: "2026-12-03", dueDate: "2026-12-14", totalUyuMinor: 36_434_18, totalUsdMinor: 351_58 }
       ]
     });
 
-    // Exact 1:1 totals reconciliation:
+    const uyu = breakdowns.find((b) => b.currency === "UYU")!;
+    const usd = breakdowns.find((b) => b.currency === "USD")!;
+
+    // Exact 1:1 totals reconciliation in UYU using Visa statement (36,434.18) instead of accruing Dec credit purchases (16,000.00):
     expect(uyu.plannedTotalMinor).toBe(33_900_00);
-    expect(uyu.observedTotalMinor).toBe(3_900_00 + 27_500_00 + 16_000_00 + 800_00);
+    expect(uyu.observedTotalMinor).toBe(3_900_00 + 27_500_00 + 36_434_18 + 800_00);
+    expect(uyu.varianceMinor).toBe(uyu.observedTotalMinor - uyu.plannedTotalMinor);
+    expect(uyu.status).toBe("over");
+    expect(uyu.observedPercent).toBe(100);
+    expect(uyu.plannedPercent).toBeLessThan(100);
     expect(uyu.buckets.reduce((s, b) => s + b.plannedMinor, 0)).toBe(uyu.plannedTotalMinor);
     expect(uyu.buckets.reduce((s, b) => s + b.observedMinor, 0)).toBe(uyu.observedTotalMinor);
+    expect(uyu.buckets.reduce((s, b) => s + b.deltaMinor, 0)).toBe(uyu.varianceMinor);
+    expect(uyu.movements.reduce((s, m) => s + m.amountMinor, 0)).toBe(uyu.observedTotalMinor);
 
     // Estacionamiento linked transfer counts in Observed with $0 variance:
     const parking = uyu.buckets.find((b) => b.id === "commitment-41")!;
@@ -440,10 +455,23 @@ describe("buildPlanVsActualBreakdowns", () => {
     expect(unplanned.observedMinor).toBe(800_00);
     expect(unplanned.movementCount).toBe(1);
 
-    // Card bucket exposes prior-cycle statement total as informational metadata (not double-counted):
+    // Card bucket uses statement total ($36,434.18 vs $30,000.00 = +$6,434.18) and isolates Dec credit purchases in accruingCardMovements:
     const card = uyu.buckets.find((b) => b.id === "card")!;
-    expect(card.observedMinor).toBe(16_000_00);
+    expect(card.usesStatementBasis).toBe(true);
+    expect(card.observedMinor).toBe(36_434_18);
+    expect(card.deltaMinor).toBe(6_434_18);
+    expect(card.movementCount).toBe(1);
     expect(card.statementDueMinor).toBe(36_434_18);
     expect(card.statementDueDate).toBe("2026-12-14");
+    expect(card.accruingCardMinor).toBe(16_000_00);
+    expect(card.accruingCardCount).toBe(1);
+    expect(uyu.movements.some((m) => m.source === "statement" && m.amountMinor === 36_434_18)).toBe(true);
+    expect(uyu.movements.some((m) => m.refId === 890)).toBe(false);
+    expect(uyu.accruingCardMovements).toHaveLength(1);
+    expect(uyu.accruingCardMovements[0].refId).toBe(890);
+
+    // USD has no is_card_payment commitment, so it stays on itemized purchase basis (not statement basis):
+    expect(usd.observedTotalMinor).toBe(50_00);
+    expect(usd.accruingCardMovements).toHaveLength(0);
   });
 });

@@ -268,14 +268,27 @@ ten characters of the stored timestamp, as in section 8).
 
 ## Visa statement summaries
 
-A Visa statement is an informational bank document, not a new expense, payment,
-or balance adjustment. The app retains the printed current due date and totals
-per currency; the issue month is a reference and does not assert a closing range.
-Matching values across different currencies does not convert or sum them. The
-printed totals are not independently reconstructed from the statement lines;
-those lines and the PDF are not persisted. Identical summaries are grouped for
-display, so distinct cards with identical summaries cannot be distinguished;
-each source email remains idempotent by Message-ID.
+A Visa statement is an informational bank document, not a balance adjustment or
+ledger transaction: it never alters **Real net & running balance**
+(`cash-position.ts`) or **Observed Spending Analytics** (`Where your money went`),
+which remain on itemized `calculateActualMonth()` purchases. The app retains the
+printed current due date and totals per currency; the issue month is a reference
+and does not assert a closing range. Matching values across different currencies
+does not convert or sum them. The printed totals are not independently
+reconstructed from the statement lines; those lines and the PDF are not persisted.
+Identical summaries are grouped for display, so distinct cards with identical
+summaries cannot be distinguished; each source email remains idempotent by
+Message-ID.
+
+In **Plan vs Observed** (Overview's `Spent vs plan` bar and `/plan-vs-actual`),
+when a currency has both an active budgeted `is_card_payment` commitment and a
+Visa statement due in the selected month, the credit card bucket uses that Visa
+statement total (cash-flow basis) as its Observed figure instead of current-month
+credit card purchases. Current-month credit card purchases (including card-billed
+auto subscriptions) are excluded from the month's Plan vs Observed total and
+surfaced separately under **Accruing for next statement** so there is zero
+double-counting. When no statement due in the selected month exists yet for that
+currency, Plan vs Observed falls back to current-month credit card purchases.
 
 ## Unified Commitments: Obligations vs Auto Subscriptions vs Category Budgets
 
