@@ -114,7 +114,7 @@
       <h3>Finance</h3>
       <ul>
         <li>Recurring income (incl. custom recurrences, e.g. aguinaldo) and recurring expenses (committed vs optional, custom recurrences).</li>
-        <li>Unified income and expense categories (former expense families promoted into expense categories via expand-only migration <code class="inline">0009_merge_expense_groups_into_categories</code>, keeping the legacy <code class="inline">expense_groups</code> table and nullable <code class="inline">group_id</code> columns intact for rollback safety).</li>
+        <li>Unified income and expense categories (former expense families promoted into expense categories via expand-only migration <code class="inline">0009_merge_expense_groups_into_categories</code>, keeping the legacy <code class="inline">expense_groups</code> table and nullable <code class="inline">group_id</code> columns intact for rollback safety). Active legacy migrated bills with amounts and valid FX are promoted to <code class="inline">committed</code> via migration <code class="inline">0010_budget_migrated_bills</code>.</li>
         <li>Dashboard: income, committed/optional spend, net, category breakdown, six-month projection.</li>
         <li>Plans with target date/amount/currency, sub-purchases/checklist, and calculation detail (included months).</li>
         <li>Currency: amounts display in their source currency and can be clicked to cycle; FX stored per record, with automatic lookup in forms.</li>

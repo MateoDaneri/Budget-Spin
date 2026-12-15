@@ -33,6 +33,7 @@ import { parseMoneyToMinor } from "@/src/finance/money";
 
 function revalidateWorkspace() {
   revalidatePath("/");
+  revalidatePath("/plan-vs-actual");
   revalidatePath("/commitments");
   revalidatePath("/transactions");
   revalidatePath("/plans");
@@ -309,6 +310,44 @@ export async function createCommitmentFromTransactionAction(input: {
     const id = createCommitmentFromTransaction(input);
     revalidateWorkspace();
     return { ok: true, data: { id } };
+  } catch (error) {
+    return { ok: false, errorCode: formErrorCode(error) };
+  }
+}
+
+export async function includeCommitmentInPlanAction(commitmentId: number): Promise<ActionResult> {
+  if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  if (!Number.isSafeInteger(commitmentId) || commitmentId <= 0) {
+    return { ok: false, errorCode: "invalid-number" };
+  }
+
+  try {
+    const existing = getCommitment(commitmentId);
+    if (!existing || !existing.isActive) throw new FormError("commitment-not-found");
+    if (existing.budgetRole !== "not_budgeted") return { ok: true };
+
+    saveCommitment({
+      id: existing.id,
+      name: existing.name,
+      paymentMode: existing.paymentMode,
+      budgetRole: "committed",
+      categoryId: existing.categoryId,
+      currencyCode: existing.currencyCode,
+      amountMinor: existing.amountMinor,
+      fxRateToBase: existing.fxRateToBase,
+      frequency: existing.frequency,
+      customInterval: existing.customInterval,
+      customUnit: existing.customUnit,
+      customAnchor: existing.customAnchor,
+      customDayOfMonth: existing.customDayOfMonth,
+      customDayOfWeek: existing.customDayOfWeek,
+      dueDay: existing.dueDay,
+      startDate: existing.startDate,
+      endDate: existing.endDate,
+      isCardPayment: existing.isCardPayment
+    });
+    revalidateWorkspace();
+    return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: formErrorCode(error) };
   }

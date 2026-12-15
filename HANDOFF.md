@@ -81,7 +81,8 @@ recurring expenses (committed vs optional, custom recurrences); unified income
 and expense categories (former expense families promoted into expense categories
 via expand-only migration `0009_merge_expense_groups_into_categories`, keeping
 the legacy `expense_groups` table and nullable `group_id` columns intact for
-rollback safety); dashboard (income, committed/optional spend, net, category
+rollback safety); legacy migrated bills with amounts and valid FX promoted into
+`committed` via expand-only migration `0010_budget_migrated_bills`; dashboard (income, committed/optional spend, net, category
 breakdown, six-month projection); plans with target date/amount/currency,
 sub-purchases/checklist, calculation detail; currency amounts display in source
 currency and cycle on click, FX stored per record with automatic lookup in forms.

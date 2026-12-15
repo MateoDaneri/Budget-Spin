@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useTransition } from "react";
 import { CategoryPill, type CategoryOption } from "@/app/components/ui/CategoryPill";
 import { ChevronLeftIcon } from "@/app/components/ui/Icons";
+import { useToast } from "@/app/components/ui/ToastProvider";
+import { includeCommitmentInPlanAction } from "@/src/actions/commitments";
+import { formErrorMessage } from "@/src/actions/error-codes";
 import type { Currency } from "@/src/db/repository";
 import { formatMoney } from "@/src/finance/money";
 import type {
@@ -86,6 +90,9 @@ function methodLabel(method: "credit" | "debit" | "transfer" | "splitwise" | nul
 }
 
 export function PlanVsActualWorkspace(props: Props) {
+  const router = useRouter();
+  const { notify } = useToast();
+  const [isPending, startTransition] = useTransition();
   const [selectedCurrency, setSelectedCurrency] = useState(props.initialCurrency);
   const [selectedBucketId, setSelectedBucketId] = useState<string | null>(props.initialBucketId);
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<string | null>(props.initialCategoryKey);
@@ -93,6 +100,18 @@ export function PlanVsActualWorkspace(props: Props) {
   const [methodFilter, setMethodFilter] = useState<MethodFilter>(props.initialMethod);
   const [sortMode, setSortMode] = useState<SortMode>("largest");
   const [query, setQuery] = useState("");
+
+  function handleIncludeInPlan(commitmentId: number, name: string) {
+    startTransition(async () => {
+      const res = await includeCommitmentInPlanAction(commitmentId);
+      if (!res.ok) {
+        notify(formErrorMessage(res.errorCode) ?? "Open Edit to set amount / FX rate first.", { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify(`${name} included in Planned`);
+    });
+  }
 
   const active = useMemo(
     () =>
@@ -388,6 +407,20 @@ export function PlanVsActualWorkspace(props: Props) {
                             <span>{bucket.name}</span>
                             {bucket.isOptional ? (
                               <span className="badge badge-neutral">Optional</span>
+                            ) : null}
+                            {bucket.kind === "unbudgeted" && bucket.commitmentId !== null ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ padding: "2px 8px", fontSize: 11 }}
+                                disabled={isPending}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleIncludeInPlan(bucket.commitmentId!, bucket.name);
+                                }}
+                              >
+                                Include in plan
+                              </button>
                             ) : null}
                             {bucket.commitmentId !== null ? (
                               <Link

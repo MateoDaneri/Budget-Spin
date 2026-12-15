@@ -160,7 +160,7 @@ describe("migration 0007_commitments_model backfill", () => {
     insertRe.run(catId, "A".repeat(150), "UYU", 42000, null, 0, ts, ts, "payment:net:with:colon:UYU:42000");
     insertRe.run(catId, "Groceries Budget", "UYU", 800000, null, 1, ts, ts, null);
 
-    // Upgrade via migrate() (runs 0007..0009 + migrateLegacyLocalUser).
+    // Upgrade via migrate() (runs 0007..0010 + migrateLegacyLocalUser).
     migrate();
 
     expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -172,13 +172,15 @@ describe("migration 0007_commitments_model backfill", () => {
     const migratedBill3 = commitments.find((c) => c.legacyBillId === bill3)!;
     expect(migratedBill1.id).toBe(bill1);
     expect(migratedBill1.paymentMode).toBe("manual");
-    expect(migratedBill1.budgetRole).toBe("not_budgeted");
+    // Migration 0010 promotes active migrated base-currency bills with amount > 0 to committed.
+    expect(migratedBill1.budgetRole).toBe("committed");
     expect(migratedBill1.startDate).toBe("2026-10-05");
     expect(migratedBill1.categoryName).toBe("Other");
     expect(migratedBill1.userId).toBe(LOCAL_USER_ID);
 
     expect(migratedBill3.id).toBe(bill3);
     expect(migratedBill3.isActive).toBe(false);
+    expect(migratedBill3.budgetRole).toBe("not_budgeted");
     expect(migratedBill3.startDate).toBe("1970-01-01");
 
     // No recurring expense reused deleted bill2's ID!

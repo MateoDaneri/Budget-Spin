@@ -559,6 +559,68 @@ describe("versioned SQLite migrations", () => {
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
+  it("promotes active migrated bills with valid amount & FX to committed in 0010 without duplicating budgeted commitments", () => {
+    migrate();
+    const db = getDb();
+    const ts = "2026-12-10T12:00:00.000Z";
+    const expenseCat = listCategories("expense", true)[0]!;
+
+    // Delete 0010 marker so we can test it cleanly against seeded rows.
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0010_budget_migrated_bills'").run();
+
+    const insertCommitment = db.prepare(`
+      INSERT INTO commitments (
+        user_id, name, payment_mode, budget_role, category_id, currency_code, amount_minor,
+        fx_rate_to_base, frequency, start_date, is_active, is_card_payment, legacy_bill_id,
+        created_at, updated_at
+      ) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, 'monthly', '2026-01-01', ?, ?, ?, ?, ?)
+    `);
+
+    // 1. Active UYU migrated bill with amount -> MUST promote to committed
+    insertCommitment.run(LOCAL_USER_ID, "DGI", "not_budgeted", expenseCat.id, "UYU", 2750000, null, 1, 0, 2, ts, ts);
+    // 2. Active USD migrated bill WITH valid fx_rate_to_base -> MUST promote to committed
+    insertCommitment.run(LOCAL_USER_ID, "Cloud Server", "not_budgeted", expenseCat.id, "USD", 2000, 40, 1, 0, 3, ts, ts);
+    // 3. Active USD migrated bill WITHOUT fx_rate_to_base -> MUST stay not_budgeted (crash safety)
+    insertCommitment.run(LOCAL_USER_ID, "Foreign No FX", "not_budgeted", expenseCat.id, "USD", 1500, null, 1, 0, 4, ts, ts);
+    // 4. Active UYU migrated bill with NULL amount -> MUST stay not_budgeted
+    insertCommitment.run(LOCAL_USER_ID, "Variable Reminder", "not_budgeted", expenseCat.id, null, null, null, 1, 0, 5, ts, ts);
+    // 5. Archived migrated bill -> MUST stay not_budgeted
+    insertCommitment.run(LOCAL_USER_ID, "Old Archived", "not_budgeted", expenseCat.id, "UYU", 50000, null, 0, 0, 6, ts, ts);
+    // 6. Card payment migrated bill -> MUST stay not_budgeted
+    insertCommitment.run(LOCAL_USER_ID, "Card Reminder", "not_budgeted", expenseCat.id, "UYU", 100000, null, 1, 1, 7, ts, ts);
+    // 7. Non-migrated (legacy_bill_id IS NULL) not_budgeted commitment -> MUST stay not_budgeted
+    insertCommitment.run(LOCAL_USER_ID, "Manual Reminder", "not_budgeted", expenseCat.id, "UYU", 80000, null, 1, 0, null, ts, ts);
+    // 8. Already-budgeted "Casmu" + migrated duplicate " casmu " -> migrated duplicate MUST stay not_budgeted
+    insertCommitment.run(LOCAL_USER_ID, "Casmu", "committed", expenseCat.id, "UYU", 320000, null, 1, 0, null, ts, ts);
+    insertCommitment.run(LOCAL_USER_ID, " casmu ", "not_budgeted", expenseCat.id, "UYU", 320000, null, 1, 0, 8, ts, ts);
+
+    migrate();
+
+    const rolesByName = new Map(
+      (
+        db
+          .prepare("SELECT name, budget_role FROM commitments WHERE user_id = ?")
+          .all(LOCAL_USER_ID) as Array<{ name: string; budget_role: string }>
+      ).map((r) => [r.name, r.budget_role])
+    );
+
+    expect(rolesByName.get("DGI")).toBe("committed");
+    expect(rolesByName.get("Cloud Server")).toBe("committed");
+    expect(rolesByName.get("Foreign No FX")).toBe("not_budgeted");
+    expect(rolesByName.get("Variable Reminder")).toBe("not_budgeted");
+    expect(rolesByName.get("Old Archived")).toBe("not_budgeted");
+    expect(rolesByName.get("Card Reminder")).toBe("not_budgeted");
+    expect(rolesByName.get("Manual Reminder")).toBe("not_budgeted");
+    expect(rolesByName.get("Casmu")).toBe("committed");
+    expect(rolesByName.get(" casmu ")).toBe("not_budgeted");
+
+    // Re-running 0010 is a clean idempotent no-op.
+    db.prepare("DELETE FROM schema_migrations WHERE name = '0010_budget_migrated_bills'").run();
+    migrate();
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
   it("fails closed with MigrationChecksumError when a recorded checksum drifts", () => {
     migrate();
     const db = getDb();
