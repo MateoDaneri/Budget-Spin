@@ -26,20 +26,22 @@ export async function setImportCategoryAction(form: FormData) {
 export async function setCategoryInlineAction(input: {
   source: "transaction" | "splitwise";
   id: number;
-  categoryId: number;
+  categoryId: number | null;
 }): Promise<ActionResult> {
   if (!(await getCurrentSession())) return { ok: false, errorCode: "unauthorized" };
+  const validCategoryId =
+    input.categoryId === null || (Number.isSafeInteger(input.categoryId) && input.categoryId > 0);
   if (
     (input.source !== "splitwise" && input.source !== "transaction") ||
     !Number.isSafeInteger(input.id) ||
     input.id <= 0 ||
-    !Number.isSafeInteger(input.categoryId) ||
-    input.categoryId <= 0
+    !validCategoryId ||
+    (input.source === "splitwise" && input.categoryId === null)
   ) {
     return { ok: false, errorCode: "invalid-category" };
   }
   try {
-    if (input.source === "splitwise") setSplitwiseCategory(input.id, input.categoryId);
+    if (input.source === "splitwise") setSplitwiseCategory(input.id, input.categoryId as number);
     else setTransactionCategory(input.id, input.categoryId);
     revalidatePath("/");
     revalidatePath("/plan-vs-actual");

@@ -33,7 +33,7 @@ import {
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths } from "@/src/finance/dates";
 import { formatMoney } from "@/src/finance/money";
-import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
+import { listPairConfirmations, listPairExclusions, listSettlementLinks, listSplitwiseImports } from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +73,8 @@ export default async function CommitmentsPage({ searchParams }: Props) {
   const confirmations = listPairConfirmations();
   const minorUnits = new Map(currencies.map((c) => [c.code, c.minorUnit]));
   const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
+  const settlementTransferIds = new Set(listSettlementLinks().map((l) => l.bankId));
+  const transferGuards = { ownDestinations, settlementTransferIds };
 
   const commitments = listCommitments(true);
   const cycles = listCommitmentCycles();
@@ -84,7 +86,7 @@ export default async function CommitmentsPage({ searchParams }: Props) {
   const windowMonths = trailingMonths(month, 6);
   const categorySpendByMonth = new Map<string, Map<string, number>>();
   for (const m of windowMonths) {
-    const actual = calculateActualMonth(m, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds);
+    const actual = calculateActualMonth(m, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds, transferGuards);
     categorySpendByMonth.set(m, categorySpendFromContributions(actual, transactions, shared));
   }
 

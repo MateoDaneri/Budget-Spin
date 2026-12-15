@@ -23,9 +23,10 @@ type Props = {
   id: number;
   categoryId: number | null;
   categories: CategoryOption[];
+  allowClear?: boolean;
 };
 
-export function CategoryPill({ source, id, categoryId, categories }: Props) {
+export function CategoryPill({ source, id, categoryId, categories, allowClear = false }: Props) {
   const router = useRouter();
   const { notify } = useToast();
   const [isPending, startTransition] = useTransition();
@@ -73,7 +74,8 @@ export function CategoryPill({ source, id, categoryId, categories }: Props) {
     }
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect) {
-      const menuHeight = Math.min(260, categories.length * 34 + 12);
+      const extraRows = allowClear && effectiveId !== null ? 1 : 0;
+      const menuHeight = Math.min(280, (categories.length + extraRows) * 34 + 16);
       const spaceBelow = window.innerHeight - rect.bottom;
       const top = spaceBelow < menuHeight + 12 ? Math.max(8, rect.top - menuHeight - 6) : rect.bottom + 6;
       const left = Math.min(window.innerWidth - 210, Math.max(8, rect.left));
@@ -82,7 +84,7 @@ export function CategoryPill({ source, id, categoryId, categories }: Props) {
     setOpen(true);
   }
 
-  function selectCategory(nextId: number) {
+  function selectCategory(nextId: number | null) {
     setOpen(false);
     if (nextId === effectiveId) return;
     const prevId = categoryId;
@@ -97,18 +99,32 @@ export function CategoryPill({ source, id, categoryId, categories }: Props) {
       }
       setOptimisticId(undefined);
       router.refresh();
-      const chosen = categories.find((c) => c.id === nextId)?.name ?? "Category";
-      notify(`Saved: ${chosen}`, {
-        onUndo:
-          prevId !== null
+      const canUndo = prevId !== null || allowClear;
+      if (nextId === null) {
+        notify("Tag removed (excluded from spending)", {
+          onUndo:
+            prevId !== null
+              ? async () => {
+                  const undoRes = await setCategoryInlineAction({ source, id, categoryId: prevId });
+                  if (undoRes.ok) router.refresh();
+                }
+              : undefined
+        });
+      } else {
+        const chosen = categories.find((c) => c.id === nextId)?.name ?? "Category";
+        notify(`Saved: ${chosen}`, {
+          onUndo: canUndo
             ? async () => {
                 const undoRes = await setCategoryInlineAction({ source, id, categoryId: prevId });
                 if (undoRes.ok) router.refresh();
               }
             : undefined
-      });
+        });
+      }
     });
   }
+
+  const emptyLabel = allowClear ? "Add tag" : "Uncategorized";
 
   return (
     <>
@@ -120,10 +136,10 @@ export function CategoryPill({ source, id, categoryId, categories }: Props) {
         aria-expanded={open}
         disabled={isPending}
         onClick={toggleOpen}
-        title="Change category"
+        title={allowClear ? "Tag transfer" : "Change category"}
       >
         <span className="cat-dot" style={{ background: categoryColor(effectiveId) }} />
-        <span className="cat-pill-text">{activeCategory ? activeCategory.name : "Uncategorized"}</span>
+        <span className="cat-pill-text">{activeCategory ? activeCategory.name : emptyLabel}</span>
       </button>
       {open && coords ? (
         <div
@@ -147,6 +163,23 @@ export function CategoryPill({ source, id, categoryId, categories }: Props) {
               <span>{cat.name}</span>
             </button>
           ))}
+          {allowClear && effectiveId !== null ? (
+            <button
+              type="button"
+              role="option"
+              aria-selected={false}
+              className="cat-popover-item"
+              style={{
+                borderTop: "1px solid var(--line)",
+                marginTop: 4,
+                paddingTop: 7,
+                color: "var(--danger)"
+              }}
+              onClick={() => selectCategory(null)}
+            >
+              <span>Remove tag (exclude)</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>

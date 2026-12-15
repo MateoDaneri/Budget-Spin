@@ -23,7 +23,7 @@ import {
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel } from "@/src/finance/dates";
 import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
-import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
+import { listPairConfirmations, listPairExclusions, listSettlementLinks, listSplitwiseImports } from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +52,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
   const commitmentLinks = listCommitmentPaymentLinks();
   const linkedTransferIds = new Set(commitmentLinks.map((l) => l.transactionId));
   const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
+  const settlementTransferIds = new Set(listSettlementLinks().map((l) => l.bankId));
+  const transferGuards = { ownDestinations, settlementTransferIds };
 
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
   const shared = listSplitwiseImports(Number.MAX_SAFE_INTEGER).expenses;
@@ -73,7 +75,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     minorUnits,
     exclusions,
     confirmations,
-    linkedTransferIds
+    linkedTransferIds,
+    transferGuards
   );
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
@@ -87,7 +90,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
         minorUnits,
         exclusions,
         confirmations,
-        linkedTransferIds
+        linkedTransferIds,
+        transferGuards
       )
     : undefined;
   const nextMonthActual = cardCycleWindow.needsNextMonth
@@ -98,7 +102,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
         minorUnits,
         exclusions,
         confirmations,
-        linkedTransferIds
+        linkedTransferIds,
+        transferGuards
       )
     : undefined;
   const commitmentRows = commitmentsForMonth({

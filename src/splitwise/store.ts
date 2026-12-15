@@ -245,6 +245,11 @@ export function confirmSettlementLink(bankId: number, splitwiseId: number, recip
       .run(bankId, stored.accountId, splitwiseId);
     db.prepare("INSERT OR IGNORE INTO splitwise_settlement_links (transaction_id, account_id, expense_id, linked_at) VALUES (?, ?, ?, ?)")
       .run(bankId, stored.accountId, splitwiseId, now);
+    db.prepare("UPDATE transactions SET category_id = NULL WHERE id = ? AND user_id = ?").run(bankId, LOCAL_USER_ID);
+    const trimmedLast4 = bank.counterpartyLast4?.trim() ?? "";
+    if (/^\d{3,4}$/.test(trimmedLast4)) {
+      db.prepare("DELETE FROM import_category_rules WHERE description_key = ?").run(`\ttransfer:${trimmedLast4}`);
+    }
 
     const counterpartyId = shared.counterpartyId ?? null;
     if (trimmedName.length > 0) {

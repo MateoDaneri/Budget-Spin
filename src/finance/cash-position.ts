@@ -1,5 +1,7 @@
+import type { Currency } from "@/src/db/repository";
 import type { ActualMonth } from "./actual-spending";
 import { addMonths, dateOnly, monthBounds, parseDateOnly } from "./dates";
+import { unifyUyuUsdMinor } from "./display-money";
 import { listOccurrences, type RecurrenceSchedule } from "./recurrence";
 
 /**
@@ -108,6 +110,140 @@ export function balanceByCurrency(input: {
     });
 
   return { balances, quality };
+}
+
+export type UnifiedNativeBalanceRow = CurrencyBalance & {
+  /** True when this currency had no opening balance of its own and tracks net movements since the earliest opening date. */
+  isUnanchored: boolean;
+};
+
+export type UnifiedBalancePosition = {
+  configured: boolean;
+  totalUyuMinor: number | null;
+  totalUsdMinor: number | null;
+  native: UnifiedNativeBalanceRow[];
+  unconverted: Array<{ currency: string; amountMinor: number }>;
+  earliestAsOfDate: string | null;
+  quality: DataQuality;
+};
+
+/**
+ * Unified UYU + USD cash position at `today`, walking `actualForMonth` once.
+ * Anchored currencies use their own opening balance + movements in `(asOfDate, today]`.
+ * Any unanchored UYU/USD currency with non-zero activity strictly in `(earliestAsOfDate, today]`
+ * is included as an unanchored delta so total balance tracks both UYU and USD movements.
+ */
+export function unifiedBalancePosition(input: {
+  today: string;
+  openings: OpeningBalance[];
+  incomes: IncomeSchedule[];
+  adjustments: BalanceAdjustment[];
+  actualForMonth: (month: string) => ActualMonth;
+  currencies: readonly Currency[];
+  usdToUyuRate: number | null;
+}): UnifiedBalancePosition {
+  const quality: DataQuality = { ambiguous: 0, omitted: 0 };
+  if (input.openings.length === 0) {
+    return {
+      configured: false,
+      totalUyuMinor: null,
+      totalUsdMinor: null,
+      native: [],
+      unconverted: [],
+      earliestAsOfDate: null,
+      quality
+    };
+  }
+
+  const earliestAsOfDate = [...input.openings].map((o) => o.asOfDate).sort()[0];
+  const contributions: ActualMonth["contributions"] = [];
+
+  if (earliestAsOfDate < input.today) {
+    const firstMonth = earliestAsOfDate.slice(0, 7);
+    const lastMonth = input.today.slice(0, 7);
+    for (let month = firstMonth; month <= lastMonth; month = addMonths(month, 1)) {
+      const actual = input.actualForMonth(month);
+      contributions.push(...actual.contributions);
+      quality.ambiguous += actual.ambiguous;
+      quality.omitted += actual.omitted;
+    }
+  }
+
+  const computeFlows = (currencyCode: string, after: string) => {
+    let incomeMinor = 0;
+    let spentMinor = 0;
+    let adjustmentsMinor = 0;
+    if (after < input.today) {
+      const inWindow = (date: string) => date > after && date <= input.today;
+      const firstDay = dateOnly(new Date(parseDateOnly(after).getTime() + DAY_MS));
+      for (const item of input.incomes) {
+        if (item.currencyCode === currencyCode) {
+          incomeMinor += listOccurrences(item, firstDay, input.today).length * item.amountMinor;
+        }
+      }
+      for (const item of contributions) {
+        if (item.currency === currencyCode && inWindow(item.date)) spentMinor += item.amountMinor;
+      }
+      for (const item of input.adjustments) {
+        if (item.currencyCode === currencyCode && inWindow(item.adjustmentDate)) adjustmentsMinor += item.amountMinor;
+      }
+    }
+    return { incomeMinor, spentMinor, adjustmentsMinor };
+  };
+
+  const anchoredCurrencies = new Set<string>();
+  const native: UnifiedNativeBalanceRow[] = [];
+
+  for (const opening of input.openings) {
+    anchoredCurrencies.add(opening.currencyCode);
+    const { incomeMinor, spentMinor, adjustmentsMinor } = computeFlows(opening.currencyCode, opening.asOfDate);
+    native.push({
+      currency: opening.currencyCode,
+      asOfDate: opening.asOfDate,
+      openingMinor: opening.amountMinor,
+      incomeMinor,
+      spentMinor,
+      adjustmentsMinor,
+      balanceMinor: opening.amountMinor + incomeMinor - spentMinor + adjustmentsMinor,
+      isUnanchored: false
+    });
+  }
+
+  for (const code of ["UYU", "USD"] as const) {
+    if (anchoredCurrencies.has(code)) continue;
+    const { incomeMinor, spentMinor, adjustmentsMinor } = computeFlows(code, earliestAsOfDate);
+    if (incomeMinor !== 0 || spentMinor !== 0 || adjustmentsMinor !== 0) {
+      native.push({
+        currency: code,
+        asOfDate: earliestAsOfDate,
+        openingMinor: 0,
+        incomeMinor,
+        spentMinor,
+        adjustmentsMinor,
+        balanceMinor: incomeMinor - spentMinor + adjustmentsMinor,
+        isUnanchored: true
+      });
+    }
+  }
+
+  const rank = (code: string) => (code === "UYU" ? 0 : code === "USD" ? 1 : 2);
+  native.sort((a, b) => rank(a.currency) - rank(b.currency) || a.currency.localeCompare(b.currency));
+
+  const unified = unifyUyuUsdMinor(
+    native.map((row) => ({ currency: row.currency, amountMinor: row.balanceMinor })),
+    input.currencies,
+    input.usdToUyuRate
+  );
+
+  return {
+    configured: true,
+    totalUyuMinor: unified.unifiedUyuMinor,
+    totalUsdMinor: unified.unifiedUsdMinor,
+    native,
+    unconverted: unified.unconverted,
+    earliestAsOfDate,
+    quality
+  };
 }
 
 function add(totals: Map<string, number>, currency: string, amountMinor: number) {

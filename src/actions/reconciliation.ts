@@ -124,6 +124,7 @@ export async function confirmSettlementLinkInlineAction(input: {
   try {
     confirmSettlementLink(input.bankId, input.splitwiseId, cleanedName);
     revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/transactions");
     revalidatePath("/commitments");
     return { ok: true };
@@ -147,6 +148,7 @@ export async function excludeSettlementLinkInlineAction(input: {
   try {
     setSettlementExclusion(input.bankId, input.splitwiseId, input.excluded);
     revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/transactions");
     revalidatePath("/commitments");
     return { ok: true };
@@ -167,6 +169,7 @@ export async function undoSettlementLinkInlineAction(input: {
   try {
     removeSettlementLink(input.bankId, input.splitwiseId);
     revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/transactions");
     revalidatePath("/commitments");
     return { ok: true };

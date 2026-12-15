@@ -8,6 +8,7 @@ import { createRecurringExpenseFromTransaction, deleteContact, reviewImportedTra
 
 function revalidateWorkspace() {
   revalidatePath("/");
+  revalidatePath("/plan-vs-actual");
   revalidatePath("/commitments");
   revalidatePath("/transactions");
   revalidatePath("/plans");
@@ -72,6 +73,8 @@ export async function saveContactAction(formData: FormData) {
   if (!Number.isSafeInteger(id) || id <= 0 || name === "" || name.length > 80) redirect("/transactions?error=Could+not+save+contact.");
   try {
     saveContactForTransaction(id, name, formData.get("isOwn") === "yes");
+    revalidatePath("/");
+    revalidatePath("/plan-vs-actual");
     revalidatePath("/transactions");
   } catch {
     redirect("/transactions?error=Could+not+save+contact.");

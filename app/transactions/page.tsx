@@ -221,7 +221,17 @@ export default async function TransactionsPage({ searchParams }: Props) {
 
     const exclusions = listPairExclusions();
     const confirmations = listPairConfirmations();
-    const actual = calculateActualMonth(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations, committedTransferIds);
+    const settlementTransferIds = new Set(storedSettlementLinks.map((l) => l.bankId));
+    const actual = calculateActualMonth(
+      month,
+      allTxns,
+      splitwiseExpenses,
+      minorUnits,
+      exclusions,
+      confirmations,
+      committedTransferIds,
+      { ownDestinations, settlementTransferIds }
+    );
 
     suggestions = suggestPairs(month, allTxns, splitwiseExpenses, minorUnits, exclusions, confirmations).map((s) => ({
       bankId: s.bankId,

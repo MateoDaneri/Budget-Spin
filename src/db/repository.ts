@@ -982,6 +982,8 @@ export function deletePlanItem(id: number) {
  * tab: the two kinds cannot collide and no schema change is needed.
  */
 const MERCHANT_RULE_PREFIX = "\tmerchant:";
+const TRANSFER_RULE_PREFIX = "\ttransfer:";
+const TRANSFER_LAST4_RE = /^\d{3,4}$/;
 
 function exactRuleKey(description: string): string {
   return description.trim().replace(/\s+/g, " ").toLocaleLowerCase("es");
@@ -992,10 +994,33 @@ function merchantRuleKey(description: string): string | null {
   return key === null ? null : MERCHANT_RULE_PREFIX + key;
 }
 
+function transferRuleKey(last4: string | null | undefined): string | null {
+  if (typeof last4 !== "string") return null;
+  const trimmed = last4.trim();
+  return TRANSFER_LAST4_RE.test(trimmed) ? TRANSFER_RULE_PREFIX + trimmed : null;
+}
+
 function ruleCategory(key: string): number | undefined {
   const rule = getDb().prepare(`SELECT c.id FROM import_category_rules r JOIN categories c ON c.id=r.category_id
     WHERE r.description_key=? AND c.user_id=? AND c.type='expense' AND c.is_active=1`).get(key, LOCAL_USER_ID) as { id: number } | undefined;
   return rule?.id;
+}
+
+/**
+ * Call after migrate. Looks up a learned category rule for an outgoing transfer
+ * by destination account `last4`. Returns null when no valid destination exists,
+ * when the destination is marked as an own account, or when no active expense
+ * rule exists — never falls back to "Other".
+ */
+export function automaticTransferCategory(last4: string | null | undefined): number | null {
+  const key = transferRuleKey(last4);
+  if (key === null) return null;
+  const trimmed = last4!.trim();
+  const contact = getDb()
+    .prepare("SELECT is_own FROM contacts WHERE user_id = ? AND last4 = ?")
+    .get(LOCAL_USER_ID, trimmed) as { is_own: number } | undefined;
+  if (contact?.is_own === 1) return null;
+  return ruleCategory(key) ?? null;
 }
 
 /**
@@ -1036,14 +1061,98 @@ export function rememberImportCategory(description: string, categoryId: number) 
   if (merchantRule !== null) upsert.run(merchantRule, categoryId);
 }
 
-export function setTransactionCategory(id: number, categoryId: number) {
+export function setTransactionCategory(id: number, categoryId: number | null) {
   migrate();
   const db = getDb();
-  const row = db.prepare("SELECT description FROM transactions WHERE id=? AND user_id=? AND kind='purchase'").get(id, LOCAL_USER_ID) as { description: string } | undefined;
-  if (!row) throw new Error("Invalid transaction.");
   db.exec("BEGIN IMMEDIATE");
-  try { rememberImportCategory(row.description, categoryId); db.prepare("UPDATE transactions SET category_id=? WHERE id=? AND user_id=?").run(categoryId, id, LOCAL_USER_ID); db.exec("COMMIT"); }
-  catch (error) { db.exec("ROLLBACK"); throw error; }
+  try {
+    const row = db
+      .prepare(`
+        SELECT t.kind, t.description, t.counterparty_last4,
+          COALESCE(r.decision, t.status) AS effective_status
+        FROM transactions t
+        LEFT JOIN transaction_reviews r ON r.transaction_id = t.id
+        WHERE t.id = ? AND t.user_id = ?
+      `)
+      .get(id, LOCAL_USER_ID) as
+      | {
+          kind: TransactionKind;
+          description: string;
+          counterparty_last4: string | null;
+          effective_status: string;
+        }
+      | undefined;
+
+    if (!row || row.kind === "transfer_in" || row.effective_status === "discarded") {
+      throw new Error("Invalid transaction.");
+    }
+
+    if (row.kind === "purchase") {
+      if (categoryId === null || !Number.isSafeInteger(categoryId) || categoryId <= 0) {
+        throw new Error("Invalid category.");
+      }
+      rememberImportCategory(row.description, categoryId);
+      db.prepare("UPDATE transactions SET category_id = ? WHERE id = ? AND user_id = ?").run(
+        categoryId,
+        id,
+        LOCAL_USER_ID
+      );
+      db.exec("COMMIT");
+      return;
+    }
+
+    // kind === "transfer_out"
+    if (row.counterparty_last4) {
+      const contact = db
+        .prepare("SELECT is_own FROM contacts WHERE user_id = ? AND last4 = ?")
+        .get(LOCAL_USER_ID, row.counterparty_last4) as { is_own: number } | undefined;
+      if (contact?.is_own === 1) {
+        throw new Error("Cannot categorize own-account transfer.");
+      }
+    }
+
+    const settlementLink = db
+      .prepare("SELECT 1 FROM splitwise_settlement_links WHERE transaction_id = ?")
+      .get(id);
+    if (settlementLink) {
+      throw new Error("Cannot categorize Splitwise settlement transfer.");
+    }
+
+    const key = transferRuleKey(row.counterparty_last4);
+    if (categoryId === null) {
+      db.prepare("UPDATE transactions SET category_id = NULL WHERE id = ? AND user_id = ?").run(id, LOCAL_USER_ID);
+      if (key !== null) {
+        db.prepare("DELETE FROM import_category_rules WHERE description_key = ?").run(key);
+      }
+      db.exec("COMMIT");
+      return;
+    }
+
+    if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
+      throw new Error("Invalid category.");
+    }
+    const valid = db
+      .prepare("SELECT id FROM categories WHERE id = ? AND user_id = ? AND type = 'expense' AND is_active = 1")
+      .get(categoryId, LOCAL_USER_ID);
+    if (!valid) {
+      throw new Error("Invalid category.");
+    }
+
+    db.prepare("UPDATE transactions SET category_id = ? WHERE id = ? AND user_id = ?").run(
+      categoryId,
+      id,
+      LOCAL_USER_ID
+    );
+    if (key !== null) {
+      db.prepare(
+        "INSERT INTO import_category_rules (description_key, category_id) VALUES (?, ?) ON CONFLICT(description_key) DO UPDATE SET category_id = excluded.category_id"
+      ).run(key, categoryId);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function insertImportedTransaction(input: {
@@ -1082,7 +1191,13 @@ export function insertImportedTransaction(input: {
       input.description,
       input.currencyCode,
       input.amountMinor,
-      input.categoryId ?? (input.kind === "transfer_out" || input.kind === "transfer_in" ? null : automaticImportCategory(input.description)),
+      input.categoryId !== undefined
+        ? input.categoryId
+        : input.kind === "transfer_out"
+          ? automaticTransferCategory(input.counterpartyLast4)
+          : input.kind === "transfer_in"
+            ? null
+            : automaticImportCategory(input.description),
       input.cardNetwork ?? null,
       input.cardLast4 ?? null,
       input.source,
@@ -1401,17 +1516,36 @@ export function listContacts(): Contact[] {
 export function saveContactForTransaction(transactionId: number, name: string, isOwn: boolean): void {
   migrate();
   const db = getDb();
-  const row = db.prepare("SELECT counterparty_last4 FROM transactions WHERE id = ? AND user_id = ? AND kind = 'transfer_out'").get(transactionId, LOCAL_USER_ID) as { counterparty_last4: string | null } | undefined;
-  if (!row?.counterparty_last4) throw new Error("Transfer without destination.");
-  const now = nowIso();
-  db.prepare(`
-    INSERT INTO contacts (user_id, last4, name, is_own, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id, last4) DO UPDATE SET
-      name = excluded.name,
-      is_own = excluded.is_own,
-      splitwise_counterparty_id = CASE WHEN excluded.is_own = 1 THEN NULL ELSE contacts.splitwise_counterparty_id END,
-      updated_at = excluded.updated_at
-  `).run(LOCAL_USER_ID, row.counterparty_last4, name, isOwn ? 1 : 0, now, now);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db
+      .prepare("SELECT counterparty_last4 FROM transactions WHERE id = ? AND user_id = ? AND kind = 'transfer_out'")
+      .get(transactionId, LOCAL_USER_ID) as { counterparty_last4: string | null } | undefined;
+    if (!row?.counterparty_last4) throw new Error("Transfer without destination.");
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO contacts (user_id, last4, name, is_own, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, last4) DO UPDATE SET
+        name = excluded.name,
+        is_own = excluded.is_own,
+        splitwise_counterparty_id = CASE WHEN excluded.is_own = 1 THEN NULL ELSE contacts.splitwise_counterparty_id END,
+        updated_at = excluded.updated_at
+    `).run(LOCAL_USER_ID, row.counterparty_last4, name, isOwn ? 1 : 0, now, now);
+
+    if (isOwn) {
+      db.prepare(
+        "UPDATE transactions SET category_id = NULL WHERE user_id = ? AND kind = 'transfer_out' AND counterparty_last4 = ?"
+      ).run(LOCAL_USER_ID, row.counterparty_last4);
+      const key = transferRuleKey(row.counterparty_last4);
+      if (key !== null) {
+        db.prepare("DELETE FROM import_category_rules WHERE description_key = ?").run(key);
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function deleteContact(id: number): void {

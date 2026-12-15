@@ -720,6 +720,7 @@ export function PlanVsActualWorkspace(props: Props) {
                           id={m.refId}
                           categoryId={m.categoryId}
                           categories={props.categories}
+                          allowClear={m.paymentMethod === "transfer"}
                         />
                         <span
                           className="list-row-amount"
