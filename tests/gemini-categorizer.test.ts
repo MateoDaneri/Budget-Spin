@@ -602,7 +602,6 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     const cats = listCategories("expense", false);
     const autoId = cats.find((c) => c.name === "Auto")!.id;
     const foodId = cats.find((c) => c.name === "Food")!.id;
-    const otherId = cats.find((c) => c.name.toLowerCase() === "other")!.id;
 
     // Historical prior-month rows:
     // 1. Legacy pre-sender_auth (NULL) row of same merchant -> should be updated retroactively.
@@ -693,6 +692,7 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     expect(after.find((t) => t.messageId === "retro-curr-pass")?.categoryId).toBe(autoId);
     expect(after.find((t) => t.messageId === "retro-prev-pass")?.categoryId).toBe(autoId);
     expect(after.find((t) => t.messageId === "retro-legacy-null")?.categoryId).toBe(autoId);
+    const otherId = listCategories("expense", false).find((c) => c.name.toLowerCase() === "other")!.id;
     expect(after.find((t) => t.messageId === "retro-prev-fail")?.categoryId).toBe(otherId);
     expect(after.find((t) => t.messageId === "retro-manual")?.categoryId).toBe(foodId);
   });
