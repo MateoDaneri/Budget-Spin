@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Transaction } from "@/src/db/repository";
-import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
+import { buildMonthlySpendingReport, buildUnifiedSpendingOverview } from "@/src/finance/spending-analytics";
 import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
 
 const CATEGORIES = [
@@ -163,5 +163,74 @@ describe("buildMonthlySpendingReport", () => {
     expect(novPoint.otherMinor).toBe(30_000);
     const stackedTotal = novPoint.byCategory.reduce((s, c) => s + c.amountMinor, 0) + novPoint.otherMinor;
     expect(stackedTotal).toBe(novPoint.totalMinor);
+  });
+});
+
+describe("buildUnifiedSpendingOverview", () => {
+  const currencies = [
+    { code: "UYU", name: "Uruguayan Peso", symbol: "$U", minorUnit: 2, isBase: true },
+    { code: "USD", name: "US Dollar", symbol: "US$", minorUnit: 2, isBase: false }
+  ];
+
+  it("combines UYU and USD categories into exact penny-matching UYU and USD totals", () => {
+    const transactions: Transaction[] = [
+      makeTxn({ id: 1, txnDate: "2026-11-02T12:00:00.000Z", description: "SUPER", amountMinor: 4000_00, categoryId: 1 }),
+      makeTxn({ id: 2, txnDate: "2026-11-04T12:00:00.000Z", description: "NETFLIX", currencyCode: "USD", amountMinor: 15_50, categoryId: 5 }),
+      makeTxn({ id: 3, txnDate: "2026-11-05T12:00:00.000Z", description: "UBER", currencyCode: "USD", amountMinor: 10_00, categoryId: 3 }),
+      makeTxn({ id: 4, txnDate: "2026-10-05T12:00:00.000Z", description: "SUPER", amountMinor: 2000_00, categoryId: 1 })
+    ];
+
+    const report = buildMonthlySpendingReport({
+      month: "2026-11",
+      monthsCount: 6,
+      baseCurrencyCode: "UYU",
+      transactions,
+      sharedExpenses: [],
+      categories: CATEGORIES,
+      minorUnits: MINOR_UNITS,
+      exclusions: [],
+      confirmations: []
+    });
+
+    const unified = buildUnifiedSpendingOverview(report, currencies, 40);
+    expect(unified.fxAvailable).toBe(true);
+    expect(unified.hasUsdSpending).toBe(true);
+
+    // 4000 UYU + 15.50*40 (620 UYU) + 10*40 (400 UYU) = 5020 UYU
+    expect(unified.selectedMonthTotalUyuMinor).toBe(5020_00);
+    // Exact penny match with category sum
+    const sumCatUyu = unified.categories.reduce((s, c) => s + (c.uyuMinor ?? 0), 0);
+    expect(sumCatUyu).toBe(unified.selectedMonthTotalUyuMinor);
+    const sumCatUsd = unified.categories.reduce((s, c) => s + (c.usdMinor ?? 0), 0);
+    expect(sumCatUsd).toBe(unified.selectedMonthTotalUsdMinor);
+    expect(unified.selectedMonthTotalUsdMinor).toBe(125_50);
+    expect(unified.previousMonthTotalUyuMinor).toBe(2000_00);
+    expect(unified.momDeltaUyuMinor).toBe(3020_00);
+    expect(unified.momDeltaPct).toBe(151);
+  });
+
+  it("fails closed when USD spending exists and FX rate is unavailable", () => {
+    const transactions: Transaction[] = [
+      makeTxn({ id: 1, txnDate: "2026-11-02T12:00:00.000Z", description: "SUPER", amountMinor: 4000_00, categoryId: 1 }),
+      makeTxn({ id: 2, txnDate: "2026-11-04T12:00:00.000Z", description: "NETFLIX", currencyCode: "USD", amountMinor: 15_00, categoryId: 5 })
+    ];
+
+    const report = buildMonthlySpendingReport({
+      month: "2026-11",
+      monthsCount: 6,
+      baseCurrencyCode: "UYU",
+      transactions,
+      sharedExpenses: [],
+      categories: CATEGORIES,
+      minorUnits: MINOR_UNITS,
+      exclusions: [],
+      confirmations: []
+    });
+
+    const unified = buildUnifiedSpendingOverview(report, currencies, null);
+    expect(unified.fxAvailable).toBe(false);
+    expect(unified.hasUsdSpending).toBe(true);
+    expect(unified.selectedMonthTotalUyuMinor).toBeNull();
+    expect(unified.selectedMonthTotalUsdMinor).toBeNull();
   });
 });

@@ -10,18 +10,23 @@ export type DisplayMoneyValue = {
 export type DisplayMoneyContext = {
   currencies: Currency[];
   usdToUyuRate: number | null;
+  usdToUyuDate?: string | null;
 };
 
 export async function getDisplayMoneyContext(currencies: Currency[]): Promise<DisplayMoneyContext> {
   let usdToUyuRate: number | null = null;
+  let usdToUyuDate: string | null = null;
 
   try {
-    usdToUyuRate = (await fetchLatestFxRate("USD", "UYU")).rate;
+    const latest = await fetchLatestFxRate("USD", "UYU");
+    usdToUyuRate = latest.rate;
+    usdToUyuDate = latest.date;
   } catch {
     usdToUyuRate = null;
+    usdToUyuDate = null;
   }
 
-  return { currencies, usdToUyuRate };
+  return { currencies, usdToUyuRate, usdToUyuDate };
 }
 
 export function formatDisplayMoney(input: {
@@ -188,7 +193,7 @@ function convertBaseToPreferredMinor(
   return Math.round(preferredMajor * 10 ** preferredCurrency.minorUnit);
 }
 
-function convertUyuToUsdMinor(uyuMinor: number, uyu: Currency, usd: Currency, usdToUyuRate: number | null) {
+export function convertUyuToUsdMinor(uyuMinor: number, uyu: Currency, usd: Currency, usdToUyuRate: number | null) {
   if (!usdToUyuRate || usdToUyuRate <= 0) {
     return null;
   }
@@ -212,7 +217,7 @@ function convertUyuToCurrencyMinor(uyuMinor: number, uyu: Currency, target: Curr
   return Math.round(targetMajor * 10 ** target.minorUnit);
 }
 
-function convertUsdToUyuMinor(usdMinor: number, usd: Currency, uyu: Currency, usdToUyuRate: number | null) {
+export function convertUsdToUyuMinor(usdMinor: number, usd: Currency, uyu: Currency, usdToUyuRate: number | null) {
   if (!usdToUyuRate || usdToUyuRate <= 0) {
     return null;
   }
@@ -220,6 +225,64 @@ function convertUsdToUyuMinor(usdMinor: number, usd: Currency, uyu: Currency, us
   const usdMajor = usdMinor / 10 ** usd.minorUnit;
   const uyuMajor = usdMajor * usdToUyuRate;
   return Math.round(uyuMajor * 10 ** uyu.minorUnit);
+}
+
+export type UnifiedUyuUsdAmount = {
+  unifiedUyuMinor: number | null;
+  unifiedUsdMinor: number | null;
+  native: Array<{ currency: string; amountMinor: number }>;
+  unconverted: Array<{ currency: string; amountMinor: number }>;
+};
+
+function sortCurrencyEntries(entries: Array<{ currency: string; amountMinor: number }>) {
+  const rank = (code: string) => (code === "UYU" ? 0 : code === "USD" ? 1 : 2);
+  return [...entries].sort((a, b) => rank(a.currency) - rank(b.currency) || a.currency.localeCompare(b.currency));
+}
+
+/**
+ * Combines UYU and USD amounts into unified UYU and USD totals using `usdToUyuRate`.
+ * Fail-closed: if USD is non-zero and `usdToUyuRate` is null/invalid, returns null for
+ * both unified totals instead of fabricating a sum. Other currencies stay in `unconverted`.
+ */
+export function unifyUyuUsdMinor(
+  amounts: ReadonlyArray<{ currency: string; amountMinor: number }>,
+  currencies: readonly Currency[],
+  usdToUyuRate: number | null
+): UnifiedUyuUsdAmount {
+  const sums = new Map<string, number>();
+  for (const item of amounts) {
+    sums.set(item.currency, (sums.get(item.currency) ?? 0) + item.amountMinor);
+  }
+
+  const native = sortCurrencyEntries([...sums.entries()].map(([currency, amountMinor]) => ({ currency, amountMinor })));
+  const unconverted = native.filter((item) => item.currency !== "UYU" && item.currency !== "USD" && item.amountMinor !== 0);
+
+  const uyu = currencies.find((c) => c.code === "UYU") ?? null;
+  const usd = currencies.find((c) => c.code === "USD") ?? null;
+  const uyuMinor = sums.get("UYU") ?? 0;
+  const usdMinor = sums.get("USD") ?? 0;
+
+  if (usdMinor !== 0) {
+    if (!uyu || !usd || !usdToUyuRate || usdToUyuRate <= 0) {
+      return { unifiedUyuMinor: null, unifiedUsdMinor: null, native, unconverted };
+    }
+    const usdAsUyu = convertUsdToUyuMinor(usdMinor, usd, uyu, usdToUyuRate);
+    const uyuAsUsd = convertUyuToUsdMinor(uyuMinor, uyu, usd, usdToUyuRate);
+    return {
+      unifiedUyuMinor: usdAsUyu !== null ? uyuMinor + usdAsUyu : null,
+      unifiedUsdMinor: uyuAsUsd !== null ? usdMinor + uyuAsUsd : null,
+      native,
+      unconverted
+    };
+  }
+
+  const unifiedUsdMinor = uyu && usd ? convertUyuToUsdMinor(uyuMinor, uyu, usd, usdToUyuRate) : null;
+  return {
+    unifiedUyuMinor: uyuMinor,
+    unifiedUsdMinor,
+    native,
+    unconverted
+  };
 }
 
 function formatMaybeMoney(amountMinor: number | null, currency: Currency) {

@@ -187,7 +187,10 @@ is no suggestion queue. The owner changes it on `/transactions` or `/splitwise`.
 
 - **Lookup order** (`automaticImportCategory`): exact-description rule →
   merchant rule → the expense category "Other". A rule pointing at an inactive
-  category is ignored. Transfers and Splitwise payments get no category.
+  category is ignored. Incoming transfers (`transfer_in`) and Splitwise payments
+  get no category; outgoing transfers (`transfer_out`, non-own and non-settlement)
+  can be tagged explicitly and auto-apply future rules by destination
+  `\ttransfer:<last4>` (`automaticTransferCategory`, never falling back to "Other").
 - **Merchant key** (`src/finance/merchant-key.ts`, pure function): input capped
   at 256 characters, Unicode NFKC, lower-case, split into word tokens
   (punctuation and `*` are separators). Drops one trailing letters-only word
@@ -458,3 +461,14 @@ Links outgoing Splitwise settlements (`payment = 1`, `paid > 0`, `owed = 0`) to 
 | `src/splitwise/client.ts`, `src/splitwise/store.ts` | Extracts only the numeric `counterpartyId` on single-recipient active outgoing Splitwise payments (never storing provider names/emails); adds atomic `confirmSettlementLink()`, `removeSettlementLink()`, `setSettlementExclusion()`, and listing helpers scoped to `splitwise_sync_account (singleton = 1)` and `LOCAL_USER_ID`. |
 | `src/finance/splitwise-settlements.ts` | Pure integer minor-unit matching engine: `settlementToleranceMinor()` (5% clamped to `[50, 200]` UYU / `[2, 10]` other), `confirmableSettlementLink()` (±3 UTC days), and 3-pass `matchSplitwiseSettlements()` (`confirmed` → `auto-mapped` → `auto-anonymous`) with mutual 1:1 uniqueness and `is_own` / commitment / wrong-counterparty guards. |
 | `src/actions/reconciliation.ts`, `app/transactions/page.tsx`, `app/transactions/ActivityWorkspace.tsx` | Authenticated inline actions (`confirmSettlementLinkInlineAction`, `excludeSettlementLinkInlineAction`, `undoSettlementLinkInlineAction`), Bank tab badges + rounding delta + Inspector naming/association flow (disabling commitment tracking on settlement-linked transfers), and Splitwise tab **Settlement transfers** + **Excluded settlements** cards including stale confirmation recovery. |
+
+## Outgoing Transfer Tags & Unified UYU/USD Overview — branch `neon/feature-transfer-tags-overview-uyu`
+
+Enables tagging non-own, non-settlement outgoing bank transfers with expense categories (auto-applied to future transfers by destination `\ttransfer:<last4>`), counts tagged transfers in spending/balance with strict guards, fixes FX caching for non-root containers, and redesigns Overview around unified `UYU` with live `Cmd + Ctrl` USD preview.
+
+| Component / file | Role |
+|---|---|
+| `src/db/repository.ts`, `src/splitwise/store.ts`, `src/actions/import-categories.ts` | Adds `automaticTransferCategory()`, updates `insertImportedTransaction()` and transactional `setTransactionCategory(id, categoryId \| null)` to learn/delete `\ttransfer:<last4>` (never generic description), rejects discarded/own/`transfer_in`/settlement-linked rows, and clears transfer tags + rules when marking `is_own = 1` or confirming a Splitwise settlement link. |
+| `src/finance/actual-spending.ts`, `src/finance/spending-analytics.ts`, `app/{page,plan-vs-actual/page,commitments/page,transactions/page}.tsx` | Adds `ActualMonthTransferGuards` (`ownDestinations`, `settlementTransferIds`) as 8th arg to `calculateActualMonth()` and forwards it from all production call sites; single-pass `inMonthSpendingTransfer` prevents double-counting when a transfer is both commitment-linked and categorized. |
+| `src/finance/fx-rate.ts`, `src/finance/display-money.ts`, `src/finance/cash-position.ts`, `src/finance/spending-analytics.ts` | Replaces Next.js filesystem revalidate cache with a 6h in-memory TTL cache + 5s timeout + in-flight deduplication (`clearFxRateCacheForTests`); adds fail-closed `unifyUyuUsdMinor()`, `unifiedBalancePosition()`, and `buildUnifiedSpendingOverview()`. |
+| `app/components/ui/CategoryPill.tsx`, `app/transactions/ActivityWorkspace.tsx`, `app/plan-vs-actual/PlanVsActualWorkspace.tsx`, `app/components/OverviewWorkspace.tsx`, `app/components/SpendingAnalyticsSection.tsx`, `app/globals.css` | Adds `allowClear` ("Remove tag (exclude)") on transfer pills, transfer tagging in Activity & Inspector, global `Cmd + Ctrl` USD preview + clickable header pill, and the 6-section Overview hierarchy (2 Hero cards → Where your money went → Needs attention → Spent vs plan → Spending trends & movements → Planned projection & 6-month trend). |

@@ -15,11 +15,19 @@ export type ActualMonth = {
   pairs: Array<{ bankId: number; splitwiseId: number; description: string; currency: string; paidMinor: number; owedMinor: number; manual: boolean }>;
 };
 
-type Bank = Pick<Transaction, "id" | "txnDate" | "description" | "currencyCode" | "amountMinor" | "kind" | "status"> & Partial<Pick<Transaction, "isRefund">>;
+type Bank = Pick<Transaction, "id" | "txnDate" | "description" | "currencyCode" | "amountMinor" | "kind" | "status"> &
+  Partial<Pick<Transaction, "isRefund" | "categoryId" | "counterpartyLast4">>;
 type Shared = Pick<SavedSplitwiseExpense, "id" | "date" | "description" | "currency" | "paid" | "owed" | "total" | "payment" | "deleted">;
 
 export type ActualBank = Bank;
 export type ActualShared = Shared;
+export type ActualMonthTransferGuards = {
+  ownDestinations?: ReadonlySet<string>;
+  settlementTransferIds?: ReadonlySet<number>;
+};
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
 
 function keyName(value: string): string { return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("en"); }
 /** Largest exponent accepted from the currency table; keeps 10^unit and the result inside safe integers. */
@@ -72,9 +80,32 @@ function converter(minorUnits: ReadonlyMap<string, number>): ToMinor { return (v
 function inMonthPurchase(month: string, b: Bank): boolean { return b.kind === "purchase" && !b.isRefund && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month); }
 /** A reversed purchase subtracts its amount on its own date; it never takes part in Splitwise pairing. */
 function inMonthRefund(month: string, b: Bank): boolean { return b.kind === "purchase" && b.isRefund === true && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month); }
-/** An outgoing transfer explicitly linked to a commitment in commitment_payment_links counts as observed spending, never enters Splitwise pairing. */
-function inMonthLinkedTransfer(month: string, b: Bank, linkedTransferIds: ReadonlySet<number>): boolean {
-  return b.kind === "transfer_out" && !b.isRefund && b.status !== "discarded" && b.amountMinor > 0 && b.txnDate.startsWith(month) && linkedTransferIds.has(b.id);
+/**
+ * An outgoing transfer counts as observed spending (never entering Splitwise pairing) when either:
+ *  - it is explicitly linked to a commitment in `commitment_payment_links`, OR
+ *  - it has an explicit numeric `categoryId`, is not to an own-account destination, and is not a Splitwise settlement.
+ */
+function inMonthSpendingTransfer(
+  month: string,
+  b: Bank,
+  linkedTransferIds: ReadonlySet<number>,
+  ownDestinations: ReadonlySet<string>,
+  settlementTransferIds: ReadonlySet<number>
+): boolean {
+  if (
+    b.kind !== "transfer_out" ||
+    b.isRefund ||
+    b.status === "discarded" ||
+    b.amountMinor <= 0 ||
+    !b.txnDate.startsWith(month)
+  ) {
+    return false;
+  }
+  if (linkedTransferIds.has(b.id)) return true;
+  if (typeof b.categoryId !== "number") return false;
+  if (b.counterpartyLast4 && ownDestinations.has(b.counterpartyLast4)) return false;
+  if (settlementTransferIds.has(b.id)) return false;
+  return true;
 }
 function inMonthExpense(month: string, s: Shared): boolean { return !s.deleted && !s.payment && s.date.startsWith(month); }
 function listed(entries: readonly PairRef[], b: Bank, s: Shared): boolean { return entries.some((entry) => entry.bankId === b.id && entry.splitwiseId === s.id); }
@@ -102,7 +133,8 @@ export function calculateActualMonth(
   minorUnits: ReadonlyMap<string, number>,
   exclusions: PairRef[] = [],
   confirmations: PairRef[] = [],
-  linkedTransferIds: ReadonlySet<number> = new Set()
+  linkedTransferIds: ReadonlySet<number> = new Set(),
+  transferGuards: ActualMonthTransferGuards = {}
 ): ActualMonth {
   assertMonth(month);
   const toMinor = converter(minorUnits);
@@ -158,8 +190,12 @@ export function calculateActualMonth(
     else if (owed > 0 || paid > 0) ambiguous++;
   }
   for (const r of bank.filter((x) => inMonthRefund(month, x))) fromBank(r, -r.amountMinor);
-  if (linkedTransferIds.size > 0) {
-    for (const t of bank.filter((x) => inMonthLinkedTransfer(month, x, linkedTransferIds))) fromBank(t, t.amountMinor);
+  const ownDestinations = transferGuards.ownDestinations ?? EMPTY_STRING_SET;
+  const settlementTransferIds = transferGuards.settlementTransferIds ?? EMPTY_NUMBER_SET;
+  for (const t of bank) {
+    if (inMonthSpendingTransfer(month, t, linkedTransferIds, ownDestinations, settlementTransferIds)) {
+      fromBank(t, t.amountMinor);
+    }
   }
   contributions.sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source) || a.refId - b.refId);
   return { totals: totalsOf(contributions), contributions, matched, ambiguous, omitted, pairs };

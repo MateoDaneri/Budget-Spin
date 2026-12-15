@@ -349,6 +349,9 @@ export function ActivityWorkspace(props: Props) {
                 const t = row.txn;
                 const isSelected = activeRow?.txn.id === t.id;
                 const isDiscarded = t.status === "discarded";
+                const canTag =
+                  !isDiscarded &&
+                  (t.kind === "purchase" || (t.kind === "transfer_out" && !row.contact?.isOwn && !row.settlement));
                 return (
                   <div
                     key={t.id}
@@ -408,12 +411,13 @@ export function ActivityWorkspace(props: Props) {
                     </div>
 
                     <div className="list-row-right">
-                      {t.kind === "purchase" && !isDiscarded ? (
+                      {canTag ? (
                         <CategoryPill
                           source="transaction"
                           id={t.id}
                           categoryId={t.categoryId}
                           categories={props.categories}
+                          allowClear={t.kind === "transfer_out"}
                         />
                       ) : null}
                       <div
@@ -781,6 +785,10 @@ function TransactionInspector({
   const [trackFx, setTrackFx] = useState("");
   const [trackDueDay, setTrackDueDay] = useState(String(Number(t.txnDate.slice(8, 10)) || 1));
 
+  const canTag =
+    !isDiscarded &&
+    (t.kind === "purchase" || (t.kind === "transfer_out" && !row.contact?.isOwn && !row.settlement));
+
   const canTrack =
     !isDiscarded &&
     !t.isRefund &&
@@ -789,7 +797,7 @@ function TransactionInspector({
     row.settlement === null &&
     !(t.kind === "transfer_out" && row.contact?.isOwn);
 
-  function handleCategoryChange(nextCatId: number) {
+  function handleCategoryChange(nextCatId: number | null) {
     startTransition(async () => {
       const res = await setCategoryInlineAction({ source: "transaction", id: t.id, categoryId: nextCatId });
       if (!res.ok) {
@@ -797,7 +805,7 @@ function TransactionInspector({
         return;
       }
       router.refresh();
-      notify("Category saved");
+      notify(nextCatId === null ? "Tag removed (excluded from spending)" : "Category saved");
     });
   }
 
@@ -973,26 +981,42 @@ function TransactionInspector({
         </div>
       ) : null}
 
-      {t.kind === "purchase" && !isDiscarded ? (
+      {canTag ? (
         <div className="insp-section">
           <div className="field">
-            <label htmlFor="insp-cat">Category (auto-saves)</label>
+            <label htmlFor="insp-cat">
+              {t.kind === "transfer_out" ? "Transfer tag (auto-saves)" : "Category (auto-saves)"}
+            </label>
             <select
               id="insp-cat"
               value={t.categoryId ?? ""}
               disabled={isPending}
               onChange={(e) => {
+                if (e.target.value === "") {
+                  if (t.kind === "transfer_out") handleCategoryChange(null);
+                  return;
+                }
                 const val = Number(e.target.value);
                 if (val > 0) handleCategoryChange(val);
               }}
             >
-              <option value="">Uncategorized</option>
+              <option value="">
+                {t.kind === "transfer_out" ? "Untagged (excluded from spending)" : "Uncategorized"}
+              </option>
               {categories.map((cat) => (
                 <option key={cat.id} value={cat.id}>
                   {cat.name}
                 </option>
               ))}
             </select>
+            {t.kind === "transfer_out" ? (
+              <div className="subtle" style={{ marginTop: 4 }}>
+                {t.counterpartyLast4
+                  ? `Future transfers to *${t.counterpartyLast4} will get this tag automatically. `
+                  : ""}
+                Tagged transfers count toward monthly spending.
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}

@@ -101,4 +101,31 @@ describe("linked commitment transfers", () => {
     ]);
     expect(result.pairs).toEqual([]);
   });
+
+  it("counts categorized non-own non-settlement transfer_out, excludes own/settlement/uncategorized, and never double-counts linked+categorized", () => {
+    const categorized = bank(21, { kind: "transfer_out", amountMinor: 1200_00, categoryId: 5, counterpartyLast4: "4444" });
+    const uncategorized = bank(22, { kind: "transfer_out", amountMinor: 2000_00, categoryId: null, counterpartyLast4: "5555" });
+    const ownTagged = bank(23, { kind: "transfer_out", amountMinor: 3000_00, categoryId: 5, counterpartyLast4: "7777" });
+    const settlementTagged = bank(24, { kind: "transfer_out", amountMinor: 4000_00, categoryId: 5, counterpartyLast4: "8888" });
+    const linkedAndTagged = bank(25, { kind: "transfer_out", amountMinor: 1500_00, categoryId: 5, counterpartyLast4: "9999" });
+
+    const result = checked(
+      calculateActualMonth(
+        "2026-11",
+        [categorized, uncategorized, ownTagged, settlementTagged, linkedAndTagged],
+        [],
+        units,
+        [],
+        [],
+        new Set([25]),
+        { ownDestinations: new Set(["7777"]), settlementTransferIds: new Set([24]) }
+      )
+    );
+
+    expect(result.totals).toEqual([{ currency: "UYU", amountMinor: 2700_00 }]);
+    expect(result.contributions.map((c) => [c.refId, c.amountMinor])).toEqual([
+      [21, 1200_00],
+      [25, 1500_00]
+    ]);
+  });
 });

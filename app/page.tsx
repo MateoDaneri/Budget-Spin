@@ -2,7 +2,6 @@ import {
   OverviewWorkspace,
   type OverviewAttentionItem,
   type OverviewCategoryMix,
-  type OverviewCurrencyCard,
   type OverviewPlanBar,
   type OverviewTrendPoint
 } from "@/app/components/OverviewWorkspace";
@@ -30,7 +29,7 @@ import {
   listTransactions
 } from "@/src/db/repository";
 import { calculateActualMonth, suggestPairs } from "@/src/finance/actual-spending";
-import { balanceByCurrency, monthlyNetByCurrency } from "@/src/finance/cash-position";
+import { unifiedBalancePosition } from "@/src/finance/cash-position";
 import {
   categorySpendFromContributions,
   commitmentsForMonth,
@@ -42,8 +41,13 @@ import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/financ
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
 import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
-import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
-import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
+import { buildMonthlySpendingReport, buildUnifiedSpendingOverview } from "@/src/finance/spending-analytics";
+import {
+  listPairConfirmations,
+  listPairExclusions,
+  listSettlementLinks,
+  listSplitwiseImports
+} from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +77,8 @@ export default async function DashboardPage({ searchParams }: Props) {
   const commitmentLinks = listCommitmentPaymentLinks();
   const linkedTransferIds = new Set(commitmentLinks.map((l) => l.transactionId));
   const ownDestinations = new Set(listContacts().filter((c) => c.isOwn).map((c) => c.last4));
+  const settlementTransferIds = new Set(listSettlementLinks().map((l) => l.bankId));
+  const transferGuards = { ownDestinations, settlementTransferIds };
 
   const transactions = listTransactions(Number.MAX_SAFE_INTEGER);
   const splitwiseImport = listSplitwiseImports(Number.MAX_SAFE_INTEGER);
@@ -101,17 +107,38 @@ export default async function DashboardPage({ searchParams }: Props) {
     baseCurrency
   });
 
-  const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds);
+  const actual = calculateActualMonth(
+    month,
+    transactions,
+    shared,
+    minorUnits,
+    exclusions,
+    confirmations,
+    linkedTransferIds,
+    transferGuards
+  );
   const suggestions = suggestPairs(month, transactions, shared, minorUnits, exclusions, confirmations);
 
-  const realNet = monthlyNetByCurrency(month, incomes, actual);
-  const { balances, quality } = balanceByCurrency({
+  const unifiedBalance = unifiedBalancePosition({
     today,
     openings: listOpeningBalances(),
     incomes,
     adjustments: listBalanceAdjustments(),
     actualForMonth: (key) =>
-      key === month ? actual : calculateActualMonth(key, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
+      key === month
+        ? actual
+        : calculateActualMonth(
+            key,
+            transactions,
+            shared,
+            minorUnits,
+            exclusions,
+            confirmations,
+            linkedTransferIds,
+            transferGuards
+          ),
+    currencies,
+    usdToUyuRate: displayMoneyContext.usdToUyuRate
   });
 
   const showAmount = (currency: string, amountMinor: number) => {
@@ -119,36 +146,34 @@ export default async function DashboardPage({ searchParams }: Props) {
     return unit ? formatMoney(amountMinor, unit) : `${currency} ${amountMinor}`;
   };
 
-  const netByCode = new Map(realNet.map((r) => [r.currency, r]));
-  const balByCode = new Map(balances.map((b) => [b.currency, b]));
-  const netReviewCount = actual.ambiguous + actual.omitted;
-  const balanceReviewCount = balances.length > 0 ? quality.ambiguous + quality.omitted : 0;
-
-  const currencyCards: OverviewCurrencyCard[] = [...new Set([...netByCode.keys(), ...balByCode.keys()])]
-    .sort()
-    .map((code) => {
-      const net = netByCode.get(code);
-      const bal = balByCode.get(code);
-      return {
-        currency: code,
-        netFormatted: net ? showAmount(code, net.netMinor) : showAmount(code, 0),
-        netPositive: (net?.netMinor ?? 0) >= 0,
-        balanceFormatted: bal ? showAmount(code, bal.balanceMinor) : null,
-        balanceAsOf: bal?.asOfDate ?? null,
-        provisional: netReviewCount > 0 || balanceReviewCount > 0
-      };
-    });
-
   // Commitments month rows for Needs Attention + Inspector Summary.
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
   const cardStatements = listCardStatements();
   const cardCycleWindow = resolveCardBillingCycle(month, cardStatements);
   const prevMonthActual = cardCycleWindow.needsPrevMonth
-    ? calculateActualMonth(addMonths(month, -1), transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
+    ? calculateActualMonth(
+        addMonths(month, -1),
+        transactions,
+        shared,
+        minorUnits,
+        exclusions,
+        confirmations,
+        linkedTransferIds,
+        transferGuards
+      )
     : undefined;
   const nextMonthActual = cardCycleWindow.needsNextMonth
-    ? calculateActualMonth(addMonths(month, 1), transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
+    ? calculateActualMonth(
+        addMonths(month, 1),
+        transactions,
+        shared,
+        minorUnits,
+        exclusions,
+        confirmations,
+        linkedTransferIds,
+        transferGuards
+      )
     : undefined;
   const commitmentRows = commitmentsForMonth({
     month,
@@ -202,7 +227,7 @@ export default async function DashboardPage({ searchParams }: Props) {
     attention.push({
       key: "sw-pairs",
       label: `${suggestions.length} Splitwise pair suggestion${suggestions.length === 1 ? "" : "s"}`,
-      detail: "Confirm shared expenses so real net counts only your share",
+      detail: "Confirm shared expenses so spending counts only your share",
       tone: "accent",
       href: `/transactions?tab=splitwise&month=${month}`
     });
@@ -262,8 +287,16 @@ export default async function DashboardPage({ searchParams }: Props) {
     minorUnits,
     exclusions,
     confirmations,
-    linkedTransferIds
+    linkedTransferIds,
+    ownDestinations,
+    settlementTransferIds
   });
+
+  const unifiedSpending = buildUnifiedSpendingOverview(
+    spendingReport,
+    currencies,
+    displayMoneyContext.usdToUyuRate
+  );
 
   const requestedCurrency = params.currency?.trim().toUpperCase();
   const initialSpendingCurrency =
@@ -338,16 +371,23 @@ export default async function DashboardPage({ searchParams }: Props) {
   const itauRun = latestItauIngestRun();
   const stmtRun = latestCardStatementRun();
   const receiptRun = latestReceiptIngestRun();
+  const prevMonthKey = addMonths(month, -1);
+  const prevMonthShortLabel = formatMonthLabel(prevMonthKey).split(" ")[0] ?? prevMonthKey;
 
   return (
     <OverviewWorkspace
       month={month}
       monthLabel={formatMonthLabel(month)}
-      prevMonth={addMonths(month, -1)}
+      prevMonth={prevMonthKey}
+      prevMonthShortLabel={prevMonthShortLabel}
       nextMonth={addMonths(month, 1)}
       todayMonth={currentMonthKey()}
       baseCurrencyCode={baseCurrency.code}
-      currencyCards={currencyCards}
+      usdToUyuRate={displayMoneyContext.usdToUyuRate}
+      usdToUyuDate={displayMoneyContext.usdToUyuDate ?? null}
+      unifiedBalance={unifiedBalance}
+      unifiedSpending={unifiedSpending}
+      spendingProvisional={actual.ambiguous + actual.omitted > 0}
       attention={attention}
       planBars={planBars}
       cardCycleLabel={cardCycleLabel}

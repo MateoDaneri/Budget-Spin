@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ActualContribution, ActualMonth } from "@/src/finance/actual-spending";
-import { balanceByCurrency, monthlyNetByCurrency, type IncomeSchedule } from "@/src/finance/cash-position";
+import {
+  balanceByCurrency,
+  monthlyNetByCurrency,
+  unifiedBalancePosition,
+  type IncomeSchedule
+} from "@/src/finance/cash-position";
 
 const income = (currencyCode: string, amountMinor: number, startDate: string, endDate: string | null = null): IncomeSchedule => ({ frequency: "monthly", startDate, endDate, currencyCode, amountMinor });
 const spend = (date: string, currency: string, amountMinor: number, refId = 1): ActualContribution => ({ date, currency, amountMinor, source: "bank", refId });
@@ -118,5 +123,94 @@ describe("balance against the real database", () => {
       for (const suffix of ["", "-shm", "-wal"]) fs.rmSync(dbPath + suffix, { force: true });
       delete process.env.DATABASE_PATH;
     }
+  });
+});
+
+describe("unifiedBalancePosition", () => {
+  const currencies = [
+    { code: "UYU", name: "Uruguayan Peso", symbol: "$U", minorUnit: 2, isBase: true },
+    { code: "USD", name: "US Dollar", symbol: "US$", minorUnit: 2, isBase: false }
+  ];
+
+  it("returns configured: false when no opening balances exist", () => {
+    const res = unifiedBalancePosition({
+      today: "2026-11-14",
+      openings: [],
+      incomes: [],
+      adjustments: [],
+      actualForMonth: byMonth([]),
+      currencies,
+      usdToUyuRate: 40
+    });
+    expect(res).toMatchObject({
+      configured: false,
+      totalUyuMinor: null,
+      totalUsdMinor: null,
+      native: [],
+      earliestAsOfDate: null
+    });
+  });
+
+  it("combines anchored UYU and USD openings into unified UYU and USD totals", () => {
+    const res = unifiedBalancePosition({
+      today: "2026-11-14",
+      openings: [
+        { currencyCode: "UYU", amountMinor: 4000_00, asOfDate: "2026-11-01" },
+        { currencyCode: "USD", amountMinor: 100_00, asOfDate: "2026-11-01" }
+      ],
+      incomes: [],
+      adjustments: [],
+      actualForMonth: byMonth([spend("2026-11-05", "USD", 25_00, 1)]),
+      currencies,
+      usdToUyuRate: 40
+    });
+    // UYU = 4000, USD = 75 -> 4000 + 75*40 = 7000 UYU = 175 USD
+    expect(res.configured).toBe(true);
+    expect(res.totalUyuMinor).toBe(7000_00);
+    expect(res.totalUsdMinor).toBe(175_00);
+    expect(res.native.map((r) => [r.currency, r.balanceMinor, r.isUnanchored])).toEqual([
+      ["UYU", 4000_00, false],
+      ["USD", 75_00, false]
+    ]);
+  });
+
+  it("tracks unanchored USD spending delta after earliest opening date when only UYU opening is set", () => {
+    const res = unifiedBalancePosition({
+      today: "2026-11-14",
+      openings: [{ currencyCode: "UYU", amountMinor: 10000_00, asOfDate: "2026-11-01" }],
+      incomes: [],
+      adjustments: [],
+      actualForMonth: byMonth([
+        spend("2026-11-01", "USD", 50_00, 1), // on asOfDate -> excluded
+        spend("2026-11-05", "USD", 20_00, 2) // after asOfDate -> -20 USD (-800 UYU)
+      ]),
+      currencies,
+      usdToUyuRate: 40
+    });
+    expect(res.totalUyuMinor).toBe(9200_00);
+    expect(res.totalUsdMinor).toBe(230_00);
+    expect(res.native.map((r) => [r.currency, r.balanceMinor, r.isUnanchored])).toEqual([
+      ["UYU", 10000_00, false],
+      ["USD", -20_00, true]
+    ]);
+  });
+
+  it("fails closed (null unified totals) when USD is non-zero and FX rate is unavailable", () => {
+    const res = unifiedBalancePosition({
+      today: "2026-11-14",
+      openings: [
+        { currencyCode: "UYU", amountMinor: 4000_00, asOfDate: "2026-11-01" },
+        { currencyCode: "USD", amountMinor: 100_00, asOfDate: "2026-11-01" }
+      ],
+      incomes: [],
+      adjustments: [],
+      actualForMonth: byMonth([]),
+      currencies,
+      usdToUyuRate: null
+    });
+    expect(res.configured).toBe(true);
+    expect(res.totalUyuMinor).toBeNull();
+    expect(res.totalUsdMinor).toBeNull();
+    expect(res.native).toHaveLength(2);
   });
 });

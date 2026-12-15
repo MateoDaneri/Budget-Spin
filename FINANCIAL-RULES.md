@@ -37,7 +37,7 @@ characters** (`YYYY-MM`) of the stored timestamp.
 
 | Source | Included | Excluded before any matching |
 |---|---|---|
-| Bank notices (`transactions`) | `kind = purchase`, amount > 0, not `discarded`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase; an outgoing transfer (`transfer_out`) **explicitly linked to a commitment** in `commitment_payment_links` counts on its date (never enters Splitwise pairing). A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | unlinked transfers (`transfer_out` without a commitment link, and all `transfer_in`), notices discarded on `/transactions`, zero amounts |
+| Bank notices (`transactions`) | `kind = purchase`, amount > 0, not `discarded`; a **refund** (`is_refund`, from "Aviso de consumo reembolsado") **subtracts** its amount on its own date and never takes part in pairing; an **Itaú Pagos** payment ("Pago realizado", `is_bill_payment`) counts like a purchase; an outgoing transfer (`transfer_out`) **explicitly linked to a commitment** in `commitment_payment_links`, **or explicitly tagged** with a numeric `category_id` (excluding own accounts and Splitwise settlement-linked transfers), counts once on its date (never enters Splitwise pairing). A **card statement payment** notice is recorded by date only (`card_payments`) and never counts: the purchases it pays were already counted | unlinked and untagged transfers (`transfer_out` without a commitment link or category tag, own-account and Splitwise settlement-linked `transfer_out`, and all `transfer_in`), notices discarded on `/transactions`, zero amounts |
 | Splitwise (`splitwise_imports`, current account only) | expenses that are not payments and not deleted | payments (settlements) and deleted records |
 
 **Imported notices count immediately.** A bank notice is imported directly as `confirmed` (no manual confirmation step) and stays in the estimate unless someone discards it on `/transactions` (which can be restored).
@@ -222,12 +222,13 @@ Bank notices are managed separately on `/transactions` (discard or restore).
   `/transactions`, because imported notices count immediately (section 2) and
   the sender check is in observation mode. Unverified sender labels on
   `/transactions` are the cue to inspect and discard if needed.
-- **Unlinked transfers do not count** in the net or the balance (so transfers to
+- **Unlinked and untagged transfers do not count** in the net or the balance (so transfers to
   own accounts or friend reimbursements are never miscounted as expenses). Once
   an outgoing transfer (`transfer_out`) is explicitly linked to a commitment in
-  `commitment_payment_links`, it enters observed spending, real net, and
-  running balance on its date. Any other bank transfer must still be entered as
-  an adjustment.
+  `commitment_payment_links`, or explicitly tagged with an expense category
+  (when not an own account or Splitwise settlement), it enters spending, net,
+  and running balance once on its date. Any other bank transfer must still be
+  entered as an adjustment.
 
 ## 9. Real net and balance
 
@@ -333,3 +334,24 @@ Implemented in `src/finance/splitwise-settlements.ts` (pure engine) and persiste
   3. `auto-anonymous`: unlocked pairs not mapped to a *different* `splitwise_counterparty_id`, applied only when mutually unique 1:1 on both sides. Provisional anonymous matches never auto-write `contacts.splitwise_counterparty_id`.
 - **Anonymous-first naming and explicit learning:** From Splitwise `get_expenses`, only the numeric `counterparty_id` is retained (never provider names or emails). Recipients display as `Anonymous` until the owner names or confirms the link, which atomically persists `splitwise_counterparties` and binds `contacts.splitwise_counterparty_id` (supporting multiple `last4` bank accounts per recipient). Marking a contact `is_own = 1` clears `splitwise_counterparty_id`.
 - **Mutual exclusion:** `splitwise_settlement_links` and `splitwise_settlement_exclusions` are mutually exclusive; rejecting a match prevents automatic re-linking until explicitly allowed again.
+
+## Outgoing transfer tags (`\ttransfer:<last4>`) and spending inclusion
+
+Outgoing bank transfers (`kind = 'transfer_out'`) remain excluded from spending by default, but the owner can explicitly tag non-own, non-settlement outgoing transfers with an active expense category so they count toward monthly spending and balance calculations:
+
+- **Destination-keyed rules (`\ttransfer:<last4>`):** Tagging an outgoing transfer stores a rule keyed by `"\ttransfer:" + counterparty_last4` (3–4 digits only) in `import_category_rules`, **never** by the generic description (e.g. `"Transferencia enviada"`). Future imported `transfer_out` rows to the same destination auto-apply that active expense category (`automaticTransferCategory`), and never fall back to `"Other"`.
+- **Clearing a tag (`null`):** Setting a transfer's category to `null` clears `transactions.category_id` and removes `\ttransfer:<last4>` from `import_category_rules`, excluding the transfer from spending again.
+- **Strict exclusions & automatic cleanup:**
+  - Discarded transactions, incoming transfers (`transfer_in`), `Own account` transfers (`contacts.is_own = 1`), and Splitwise settlement-linked transfers (`splitwise_settlement_links`) cannot be categorized.
+  - Marking a destination `is_own = 1` (`saveContactForTransaction`) atomically clears `category_id` on all `transfer_out` rows for that `last4` and deletes `\ttransfer:<last4>`.
+  - Confirming a Splitwise settlement link (`confirmSettlementLink`) atomically clears `category_id` on the linked transfer and deletes `\ttransfer:<last4>`.
+- **Single-pass spending accounting (`calculateActualMonth`):** An outgoing transfer enters `contributions` exactly once when it is in `commitment_payment_links`, **or** when it has a numeric `categoryId`, is not an own-account destination (`ownDestinations`), and is not in `settlementTransferIds`. A transfer that is both commitment-linked and categorized is counted once (no double counting). Unlinked categorized transfers roll into their matching `budget_only` category budget or `Unplanned / Outside plan` in Plan vs Actual.
+
+## Unified UYU/USD Overview & FX fail-closed rules
+
+- **In-memory FX cache (`src/finance/fx-rate.ts`):** `fetchLatestFxRate` uses `cache: "no-store"` with a 5 s `AbortSignal.timeout` and a bounded in-memory 6-hour TTL cache (max 32 entries, in-flight deduplication), avoiding Next.js filesystem cache writes (`EACCES` in non-root containers).
+- **Fail-closed UYU + USD unification (`unifyUyuUsdMinor`, `unifiedBalancePosition`, `buildUnifiedSpendingOverview`):**
+  - Default Overview display is unified `UYU`; holding `Cmd + Ctrl` (or clicking the header pill) switches live to `USD` using the current `USD → UYU` rate.
+  - If USD activity is non-zero and FX is unavailable, unified totals return `null` instead of fabricating a sum, falling back to native per-currency figures.
+  - When at least one opening balance is configured, `unifiedBalancePosition` tracks anchored currencies from their own `asOfDate` and any unanchored `UYU`/`USD` currency's net movements strictly in `(earliestAsOfDate, today]` so Total balance reflects both UYU and USD flows.
+  - `buildUnifiedSpendingOverview` computes `selectedMonthTotalUyuMinor` as the exact sum of category UYU amounts so the Hero "Spent this month" card and the "Where your money went" donut reconcile to the cent.

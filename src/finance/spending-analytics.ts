@@ -1,7 +1,8 @@
-import type { Transaction } from "@/src/db/repository";
+import type { Currency, Transaction } from "@/src/db/repository";
 import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
 import { calculateActualMonth, type ActualMonth, type PairRef } from "./actual-spending";
 import { addMonths, formatMonthLabel, parseMonthKey, trailingMonths } from "./dates";
+import { convertUsdToUyuMinor, convertUyuToUsdMinor } from "./display-money";
 import { merchantKey } from "./merchant-key";
 
 export type AnalyticsCategory = {
@@ -131,6 +132,8 @@ export function buildMonthlySpendingReport(input: {
   exclusions: readonly PairRef[];
   confirmations: readonly PairRef[];
   linkedTransferIds?: ReadonlySet<number>;
+  ownDestinations?: ReadonlySet<string>;
+  settlementTransferIds?: ReadonlySet<number>;
 }): MonthlySpendingReport {
   const monthsCount = Math.max(2, Math.min(12, Math.trunc(input.monthsCount)));
   const windowMonths = trailingMonths(input.month, monthsCount);
@@ -144,6 +147,10 @@ export function buildMonthlySpendingReport(input: {
   const allCurrencies = new Set<string>();
 
   const monthsToCompute = windowMonths.includes(previousMonth) ? windowMonths : [previousMonth, ...windowMonths];
+  const transferGuards = {
+    ownDestinations: input.ownDestinations,
+    settlementTransferIds: input.settlementTransferIds
+  };
   for (const m of monthsToCompute) {
     const actual = calculateActualMonth(
       m,
@@ -152,7 +159,8 @@ export function buildMonthlySpendingReport(input: {
       input.minorUnits,
       [...input.exclusions],
       [...input.confirmations],
-      input.linkedTransferIds
+      input.linkedTransferIds,
+      transferGuards
     );
     actualByMonth.set(m, actual);
     for (const total of actual.totals) {
@@ -418,5 +426,256 @@ export function buildMonthlySpendingReport(input: {
     monthsCount,
     windowMonths,
     reports
+  };
+}
+
+export type UnifiedSpendingCategory = {
+  categoryId: number | null;
+  categoryName: string;
+  uyuMinor: number | null;
+  usdMinor: number | null;
+  sharePct: number;
+  transactionCount: number;
+  previousUyuMinor: number | null;
+  deltaUyuMinor: number | null;
+  deltaUsdMinor: number | null;
+  nativeBreakdown: Array<{ currency: string; amountMinor: number }>;
+};
+
+export type UnifiedSpendingOverview = {
+  fxAvailable: boolean;
+  hasUsdSpending: boolean;
+  selectedMonthTotalUyuMinor: number | null;
+  selectedMonthTotalUsdMinor: number | null;
+  previousMonthTotalUyuMinor: number | null;
+  previousMonthTotalUsdMinor: number | null;
+  momDeltaUyuMinor: number | null;
+  momDeltaUsdMinor: number | null;
+  momDeltaPct: number | null;
+  nativeTotals: Array<{ currency: string; amountMinor: number }>;
+  unconvertedTotals: Array<{ currency: string; amountMinor: number }>;
+  uncategorizedOrOtherUyuMinor: number | null;
+  uncategorizedOrOtherUsdMinor: number | null;
+  uncategorizedOrOtherCount: number;
+  categories: UnifiedSpendingCategory[];
+};
+
+/**
+ * Combines UYU and USD currency spending reports into a unified UYU + USD overview
+ * for the selected month. Totals are computed as the exact sum of category amounts
+ * so the Hero card and Donut center reconcile to the cent.
+ * Fail-closed: if USD spending is non-zero and FX is unavailable, unified UYU/USD
+ * totals are null instead of silently dropping USD.
+ */
+export function buildUnifiedSpendingOverview(
+  report: MonthlySpendingReport,
+  currencies: readonly Currency[],
+  usdToUyuRate: number | null
+): UnifiedSpendingOverview {
+  const uyu = currencies.find((c) => c.code === "UYU") ?? null;
+  const usd = currencies.find((c) => c.code === "USD") ?? null;
+  const fxAvailable = Boolean(uyu && usd && usdToUyuRate && usdToUyuRate > 0);
+
+  const uyuReport = report.reports.find((r) => r.currency === "UYU") ?? null;
+  const usdReport = report.reports.find((r) => r.currency === "USD") ?? null;
+
+  const nativeTotals: Array<{ currency: string; amountMinor: number }> = [];
+  if (uyuReport && uyuReport.selectedMonthTotalMinor !== 0) {
+    nativeTotals.push({ currency: "UYU", amountMinor: uyuReport.selectedMonthTotalMinor });
+  }
+  if (usdReport && usdReport.selectedMonthTotalMinor !== 0) {
+    nativeTotals.push({ currency: "USD", amountMinor: usdReport.selectedMonthTotalMinor });
+  }
+  const unconvertedTotals = report.reports
+    .filter((r) => r.currency !== "UYU" && r.currency !== "USD" && r.selectedMonthTotalMinor !== 0)
+    .map((r) => ({ currency: r.currency, amountMinor: r.selectedMonthTotalMinor }));
+
+  const hasUsdSpending = Boolean(
+    usdReport &&
+      (usdReport.selectedMonthTotalMinor !== 0 || usdReport.categories.some((c) => c.amountMinor !== 0))
+  );
+  const hasPrevUsdSpending = Boolean(usdReport && usdReport.previousMonthTotalMinor !== 0);
+
+  type Acc = {
+    categoryId: number | null;
+    categoryName: string;
+    uyuPart: number;
+    usdPart: number;
+    prevUyuPart: number;
+    prevUsdPart: number;
+    transactionCount: number;
+  };
+
+  const catMap = new Map<string, Acc>();
+  const touch = (categoryId: number | null, categoryName: string): Acc => {
+    const key = categoryKey(categoryId);
+    const existing = catMap.get(key);
+    if (existing) return existing;
+    const created: Acc = {
+      categoryId,
+      categoryName,
+      uyuPart: 0,
+      usdPart: 0,
+      prevUyuPart: 0,
+      prevUsdPart: 0,
+      transactionCount: 0
+    };
+    catMap.set(key, created);
+    return created;
+  };
+
+  if (uyuReport) {
+    for (const c of uyuReport.categories) {
+      const acc = touch(c.categoryId, c.categoryName);
+      acc.uyuPart += c.amountMinor;
+      acc.prevUyuPart += c.previousMonthMinor;
+      acc.transactionCount += c.transactionCount;
+    }
+  }
+  if (usdReport) {
+    for (const c of usdReport.categories) {
+      const acc = touch(c.categoryId, c.categoryName);
+      acc.usdPart += c.amountMinor;
+      acc.prevUsdPart += c.previousMonthMinor;
+      acc.transactionCount += c.transactionCount;
+    }
+  }
+
+  const rawCategories = [...catMap.values()].map((acc) => {
+    const nativeBreakdown: Array<{ currency: string; amountMinor: number }> = [];
+    if (acc.uyuPart !== 0) nativeBreakdown.push({ currency: "UYU", amountMinor: acc.uyuPart });
+    if (acc.usdPart !== 0) nativeBreakdown.push({ currency: "USD", amountMinor: acc.usdPart });
+
+    let uyuMinor: number | null;
+    let usdMinor: number | null;
+    if (acc.usdPart !== 0) {
+      if (fxAvailable && uyu && usd) {
+        const usdAsUyu = convertUsdToUyuMinor(acc.usdPart, usd, uyu, usdToUyuRate)!;
+        const uyuAsUsd = convertUyuToUsdMinor(acc.uyuPart, uyu, usd, usdToUyuRate)!;
+        uyuMinor = acc.uyuPart + usdAsUyu;
+        usdMinor = acc.usdPart + uyuAsUsd;
+      } else {
+        uyuMinor = null;
+        usdMinor = null;
+      }
+    } else {
+      uyuMinor = acc.uyuPart;
+      usdMinor = fxAvailable && uyu && usd ? convertUyuToUsdMinor(acc.uyuPart, uyu, usd, usdToUyuRate) : null;
+    }
+
+    let previousUyuMinor: number | null;
+    let previousUsdMinor: number | null;
+    if (acc.prevUsdPart !== 0) {
+      if (fxAvailable && uyu && usd) {
+        previousUyuMinor = acc.prevUyuPart + convertUsdToUyuMinor(acc.prevUsdPart, usd, uyu, usdToUyuRate)!;
+        previousUsdMinor = acc.prevUsdPart + convertUyuToUsdMinor(acc.prevUyuPart, uyu, usd, usdToUyuRate)!;
+      } else {
+        previousUyuMinor = null;
+        previousUsdMinor = null;
+      }
+    } else {
+      previousUyuMinor = acc.prevUyuPart;
+      previousUsdMinor =
+        fxAvailable && uyu && usd ? convertUyuToUsdMinor(acc.prevUyuPart, uyu, usd, usdToUyuRate) : null;
+    }
+
+    return {
+      categoryId: acc.categoryId,
+      categoryName: acc.categoryName,
+      uyuMinor,
+      usdMinor,
+      sharePct: 0,
+      transactionCount: acc.transactionCount,
+      previousUyuMinor,
+      deltaUyuMinor: uyuMinor !== null && previousUyuMinor !== null ? uyuMinor - previousUyuMinor : null,
+      deltaUsdMinor: usdMinor !== null && previousUsdMinor !== null ? usdMinor - previousUsdMinor : null,
+      nativeBreakdown
+    };
+  });
+
+  const positiveUyuSum = rawCategories.reduce(
+    (sum, c) => sum + (c.uyuMinor !== null && c.uyuMinor > 0 ? c.uyuMinor : 0),
+    0
+  );
+
+  const categories: UnifiedSpendingCategory[] = rawCategories
+    .map((c) => ({
+      ...c,
+      sharePct:
+        positiveUyuSum > 0 && c.uyuMinor !== null && c.uyuMinor > 0
+          ? Math.round((c.uyuMinor * 1000) / positiveUyuSum) / 10
+          : 0
+    }))
+    .sort((a, b) => (b.uyuMinor ?? 0) - (a.uyuMinor ?? 0) || a.categoryName.localeCompare(b.categoryName));
+
+  const canUnifyCurrent = !hasUsdSpending || fxAvailable;
+  const selectedMonthTotalUyuMinor = canUnifyCurrent
+    ? categories.reduce((sum, c) => sum + (c.uyuMinor ?? 0), 0)
+    : null;
+  const selectedMonthTotalUsdMinor = fxAvailable
+    ? categories.reduce((sum, c) => sum + (c.usdMinor ?? 0), 0)
+    : null;
+
+  const prevUyuNative = uyuReport?.previousMonthTotalMinor ?? 0;
+  const prevUsdNative = usdReport?.previousMonthTotalMinor ?? 0;
+  const previousMonthTotalUyuMinor =
+    !hasPrevUsdSpending
+      ? prevUyuNative
+      : fxAvailable && uyu && usd
+        ? prevUyuNative + convertUsdToUyuMinor(prevUsdNative, usd, uyu, usdToUyuRate)!
+        : null;
+  const previousMonthTotalUsdMinor =
+    fxAvailable && uyu && usd
+      ? prevUsdNative + convertUyuToUsdMinor(prevUyuNative, uyu, usd, usdToUyuRate)!
+      : null;
+
+  const momDeltaUyuMinor =
+    selectedMonthTotalUyuMinor !== null && previousMonthTotalUyuMinor !== null
+      ? selectedMonthTotalUyuMinor - previousMonthTotalUyuMinor
+      : null;
+  const momDeltaUsdMinor =
+    selectedMonthTotalUsdMinor !== null && previousMonthTotalUsdMinor !== null
+      ? selectedMonthTotalUsdMinor - previousMonthTotalUsdMinor
+      : null;
+  const momDeltaPct =
+    momDeltaUyuMinor !== null && previousMonthTotalUyuMinor !== null && previousMonthTotalUyuMinor > 0
+      ? Math.round((momDeltaUyuMinor * 100) / previousMonthTotalUyuMinor)
+      : null;
+
+  let uncategorizedOrOtherUyuMinor: number | null = 0;
+  let uncategorizedOrOtherUsdMinor: number | null = fxAvailable ? 0 : null;
+  let uncategorizedOrOtherCount = 0;
+  for (const cat of categories) {
+    if (isOtherOrUncategorized(cat.categoryId, cat.categoryName)) {
+      uncategorizedOrOtherCount += cat.transactionCount;
+      if (cat.uyuMinor === null) {
+        uncategorizedOrOtherUyuMinor = null;
+      } else if (uncategorizedOrOtherUyuMinor !== null) {
+        uncategorizedOrOtherUyuMinor += cat.uyuMinor;
+      }
+      if (cat.usdMinor === null) {
+        uncategorizedOrOtherUsdMinor = null;
+      } else if (uncategorizedOrOtherUsdMinor !== null) {
+        uncategorizedOrOtherUsdMinor += cat.usdMinor;
+      }
+    }
+  }
+
+  return {
+    fxAvailable,
+    hasUsdSpending,
+    selectedMonthTotalUyuMinor,
+    selectedMonthTotalUsdMinor,
+    previousMonthTotalUyuMinor,
+    previousMonthTotalUsdMinor,
+    momDeltaUyuMinor,
+    momDeltaUsdMinor,
+    momDeltaPct,
+    nativeTotals,
+    unconvertedTotals,
+    uncategorizedOrOtherUyuMinor,
+    uncategorizedOrOtherUsdMinor,
+    uncategorizedOrOtherCount,
+    categories
   };
 }

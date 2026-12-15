@@ -22,6 +22,9 @@ type Props = {
   focusedCategoryKey: string | null;
   onFocusCategoryKey: (key: string | null) => void;
   geminiConfigured: boolean;
+  hideTopSummary?: boolean;
+  onlyUncategorized?: boolean;
+  onToggleOnlyUncategorized?: (next: boolean) => void;
 };
 
 const OTHER_SLICE_COLOR = "#64748b";
@@ -59,25 +62,39 @@ export function SpendingAnalyticsSection(props: Props) {
   const router = useRouter();
   const { notify } = useToast();
   const [isCategorizing, startCategorize] = useTransition();
-  const [onlyUncategorized, setOnlyUncategorized] = useState(false);
+  const [localOnlyUncat, setLocalOnlyUncat] = useState(false);
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
+
+  const onlyUncategorized =
+    props.onlyUncategorized !== undefined ? props.onlyUncategorized : localOnlyUncat;
+  const setOnlyUncategorized = (next: boolean) => {
+    if (props.onToggleOnlyUncategorized) props.onToggleOnlyUncategorized(next);
+    else setLocalOnlyUncat(next);
+  };
 
   const availableCurrencies = props.report.reports.map((r) => r.currency);
   const activeReport: CurrencySpendingReport | null =
     props.report.reports.find((r) => r.currency === props.selectedCurrency) ?? props.report.reports[0] ?? null;
 
   const focusedCategory = useMemo(() => {
-    if (!activeReport || !props.focusedCategoryKey) return null;
-    const fromMonth = activeReport.categories.find(
-      (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
-    );
-    if (fromMonth) return { categoryId: fromMonth.categoryId, categoryName: fromMonth.categoryName };
-    const fromTop = activeReport.topCategories.find(
-      (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
-    );
-    if (fromTop) return { categoryId: fromTop.categoryId, categoryName: fromTop.categoryName };
+    if (!props.focusedCategoryKey) return null;
+    if (activeReport) {
+      const fromMonth = activeReport.categories.find(
+        (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
+      );
+      if (fromMonth) return { categoryId: fromMonth.categoryId, categoryName: fromMonth.categoryName };
+      const fromTop = activeReport.topCategories.find(
+        (c) => catSelectionKey(c.categoryId) === props.focusedCategoryKey
+      );
+      if (fromTop) return { categoryId: fromTop.categoryId, categoryName: fromTop.categoryName };
+    }
+    if (props.focusedCategoryKey === "uncat") {
+      return { categoryId: null, categoryName: "Uncategorized" };
+    }
+    const fromAll = props.categories.find((c) => String(c.id) === props.focusedCategoryKey);
+    if (fromAll) return { categoryId: fromAll.id, categoryName: fromAll.name };
     return null;
-  }, [activeReport, props.focusedCategoryKey]);
+  }, [activeReport, props.focusedCategoryKey, props.categories]);
 
   const toggleCategoryFocus = (categoryId: number | null) => {
     const key = catSelectionKey(categoryId);
@@ -136,11 +153,15 @@ export function SpendingAnalyticsSection(props: Props) {
   }, [activeReport, props.focusedCategoryKey, onlyUncategorized]);
 
   return (
-    <section id="spending-breakdown" aria-label="Observed spending analytics" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <section id="spending-breakdown" aria-label="Spending trends and movements" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="section-label">
-        <span>Observed spending breakdown · {props.monthLabel}</span>
+        <span>
+          {props.hideTopSummary
+            ? `Spending trends & movements · ${props.monthLabel}`
+            : `Spending breakdown · ${props.monthLabel}`}
+        </span>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {props.geminiConfigured && activeReport && activeReport.uncategorizedOrOtherCount > 0 ? (
+          {!props.hideTopSummary && props.geminiConfigured && activeReport && activeReport.uncategorizedOrOtherCount > 0 ? (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -216,187 +237,191 @@ export function SpendingAnalyticsSection(props: Props) {
         </div>
       ) : (
         <>
-          {/* KPI Summary Strip — every card drills down */}
-          <div className="kpi-grid">
-            <Link
-              href={`/plan-vs-actual?month=${props.report.month}&currency=${activeReport.currency}`}
-              className="kpi-card kpi-card-link"
-            >
-              <div className="kpi-label">
-                <span>Observed spent</span>
-                <span className="mono">{activeReport.currency}</span>
-              </div>
-              <div className="kpi-value">
-                {fmt(activeReport.selectedMonthTotalMinor, activeReport.currency, props.currencies)}
-              </div>
-              <div className="subtle">
-                {activeReport.items.length} observed movements · Full breakdown →
-              </div>
-            </Link>
+          {!props.hideTopSummary ? (
+            <>
+              {/* KPI Summary Strip — every card drills down */}
+              <div className="kpi-grid">
+                <Link
+                  href={`/plan-vs-actual?month=${props.report.month}&currency=${activeReport.currency}`}
+                  className="kpi-card kpi-card-link"
+                >
+                  <div className="kpi-label">
+                    <span>Spent</span>
+                    <span className="mono">{activeReport.currency}</span>
+                  </div>
+                  <div className="kpi-value">
+                    {fmt(activeReport.selectedMonthTotalMinor, activeReport.currency, props.currencies)}
+                  </div>
+                  <div className="subtle">
+                    {activeReport.items.length} movements · Full breakdown →
+                  </div>
+                </Link>
 
-            <Link
-              href={`/plan-vs-actual?month=${props.prevMonth}&currency=${activeReport.currency}`}
-              className="kpi-card kpi-card-link"
-            >
-              <div className="kpi-label">
-                <span>vs Previous month</span>
-                <span className="subtle">Inspect prev →</span>
-              </div>
-              <div
-                className="kpi-value"
-                style={{
-                  color:
-                    activeReport.momDeltaMinor > 0
-                      ? "var(--danger)"
-                      : activeReport.momDeltaMinor < 0
-                        ? "var(--ok)"
-                        : "var(--text)"
-                }}
-              >
-                {activeReport.momDeltaMinor > 0 ? "+" : ""}
-                {fmt(activeReport.momDeltaMinor, activeReport.currency, props.currencies)}
-              </div>
-              <div className="subtle">
-                {activeReport.momDeltaPct !== null
-                  ? `${activeReport.momDeltaPct > 0 ? "+" : ""}${activeReport.momDeltaPct}% vs ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`
-                  : `Prev: ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`}
-              </div>
-            </Link>
+                <Link
+                  href={`/plan-vs-actual?month=${props.prevMonth}&currency=${activeReport.currency}`}
+                  className="kpi-card kpi-card-link"
+                >
+                  <div className="kpi-label">
+                    <span>vs Previous month</span>
+                    <span className="subtle">Inspect prev →</span>
+                  </div>
+                  <div
+                    className="kpi-value"
+                    style={{
+                      color:
+                        activeReport.momDeltaMinor > 0
+                          ? "var(--danger)"
+                          : activeReport.momDeltaMinor < 0
+                            ? "var(--ok)"
+                            : "var(--text)"
+                    }}
+                  >
+                    {activeReport.momDeltaMinor > 0 ? "+" : ""}
+                    {fmt(activeReport.momDeltaMinor, activeReport.currency, props.currencies)}
+                  </div>
+                  <div className="subtle">
+                    {activeReport.momDeltaPct !== null
+                      ? `${activeReport.momDeltaPct > 0 ? "+" : ""}${activeReport.momDeltaPct}% vs ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`
+                      : `Prev: ${fmt(activeReport.previousMonthTotalMinor, activeReport.currency, props.currencies)}`}
+                  </div>
+                </Link>
 
-            <button
-              type="button"
-              className="kpi-card kpi-card-btn"
-              onClick={() => {
-                const el = document.getElementById("spending-mom-chart");
-                if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-              }}
-            >
-              <div className="kpi-label">
-                <span>{props.report.monthsCount}-month average</span>
-                <span className="subtle">Trend ↓</span>
-              </div>
-              <div className="kpi-value">
-                {fmt(activeReport.averageMonthlyMinor, activeReport.currency, props.currencies)}
-              </div>
-              <div className="subtle">Active months in window · click for monthly bars</div>
-            </button>
+                <button
+                  type="button"
+                  className="kpi-card kpi-card-btn"
+                  onClick={() => {
+                    const el = document.getElementById("spending-mom-chart");
+                    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }}
+                >
+                  <div className="kpi-label">
+                    <span>{props.report.monthsCount}-month average</span>
+                    <span className="subtle">Trend ↓</span>
+                  </div>
+                  <div className="kpi-value">
+                    {fmt(activeReport.averageMonthlyMinor, activeReport.currency, props.currencies)}
+                  </div>
+                  <div className="subtle">Active months in window · click for monthly bars</div>
+                </button>
 
-            <button
-              type="button"
-              className={`kpi-card kpi-card-btn ${onlyUncategorized ? "active" : ""}`}
-              onClick={() => {
-                const next = !onlyUncategorized;
-                props.onFocusCategoryKey(null);
-                setOnlyUncategorized(next);
-                if (next) {
-                  const el = document.getElementById("spending-movements");
-                  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-                }
-              }}
-            >
-              <div className="kpi-label">
-                <span>Other / Uncategorized</span>
-                {activeReport.uncategorizedOrOtherCount > 0 ? (
-                  <span className="badge badge-warn">{activeReport.uncategorizedOrOtherCount}</span>
+                <button
+                  type="button"
+                  className={`kpi-card kpi-card-btn ${onlyUncategorized ? "active" : ""}`}
+                  onClick={() => {
+                    const next = !onlyUncategorized;
+                    props.onFocusCategoryKey(null);
+                    setOnlyUncategorized(next);
+                    if (next) {
+                      const el = document.getElementById("spending-movements");
+                      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                  }}
+                >
+                  <div className="kpi-label">
+                    <span>Other / Uncategorized</span>
+                    {activeReport.uncategorizedOrOtherCount > 0 ? (
+                      <span className="badge badge-warn">{activeReport.uncategorizedOrOtherCount}</span>
+                    ) : (
+                      <span className="badge badge-ok">Clean</span>
+                    )}
+                  </div>
+                  <div className="kpi-value">
+                    {fmt(activeReport.uncategorizedOrOtherMinor, activeReport.currency, props.currencies)}
+                  </div>
+                  <div className="subtle">
+                    {activeReport.uncategorizedOrOtherCount > 0
+                      ? "Click to review & recategorize below"
+                      : "All spending categorized"}
+                  </div>
+                </button>
+              </div>
+
+              {/* Chart 1: Donut + Ranked Category Breakdown */}
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">Where your money went · {props.monthLabel}</h2>
+                    <span className="subtle">Click any category to filter movements and isolate its monthly trend</span>
+                  </div>
+                  <span className="mono subtle">{activeReport.currency}</span>
+                </div>
+
+                {activeReport.categories.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    No spending in {props.monthLabel} ({activeReport.currency}).
+                  </p>
                 ) : (
-                  <span className="badge badge-ok">Clean</span>
+                  <div className="spending-split">
+                    <CategoryDonutChart
+                      report={activeReport}
+                      currencies={props.currencies}
+                      focusedKey={props.focusedCategoryKey}
+                      onSelect={toggleCategoryFocus}
+                    />
+                    <div className="spending-cat-list">
+                      {activeReport.categories.map((cat) => {
+                        const key = catSelectionKey(cat.categoryId);
+                        const isFocused = props.focusedCategoryKey === key;
+                        const color = categoryColor(cat.categoryId);
+                        const maxCat = Math.max(
+                          ...activeReport.categories.map((entry) => Math.max(0, entry.amountMinor)),
+                          1
+                        );
+                        const widthPct = cat.amountMinor > 0 ? Math.max(2, Math.round((cat.amountMinor / maxCat) * 100)) : 0;
+
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`spending-cat-row ${isFocused ? "selected" : ""}`}
+                            onClick={() => toggleCategoryFocus(cat.categoryId)}
+                          >
+                            <div className="spending-cat-top">
+                              <span className="spending-cat-name">
+                                <span className="cat-dot" style={{ background: color }} />
+                                <span>{cat.categoryName}</span>
+                                <span className="subtle">({cat.transactionCount})</span>
+                              </span>
+                              <span className="spending-cat-right mono">
+                                <span>{fmt(cat.amountMinor, activeReport.currency, props.currencies)}</span>
+                                <span className="subtle">{cat.sharePct.toFixed(1)}%</span>
+                              </span>
+                            </div>
+                            <div className="progress-track">
+                              <div className="progress-fill" style={{ width: `${widthPct}%`, background: color }} />
+                            </div>
+                            <div className="spending-cat-meta subtle">
+                              <span>
+                                vs prev:{" "}
+                                <span
+                                  className="mono"
+                                  style={{
+                                    color:
+                                      cat.deltaMinor > 0
+                                        ? "var(--danger)"
+                                        : cat.deltaMinor < 0
+                                          ? "var(--ok)"
+                                          : "var(--text-3)"
+                                  }}
+                                >
+                                  {cat.deltaMinor > 0 ? "+" : ""}
+                                  {fmt(cat.deltaMinor, activeReport.currency, props.currencies)}
+                                </span>
+                              </span>
+                              <span>
+                                avg {props.report.monthsCount}m:{" "}
+                                <span className="mono">{fmt(cat.avgWindowMinor, activeReport.currency, props.currencies)}</span>
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
-              <div className="kpi-value">
-                {fmt(activeReport.uncategorizedOrOtherMinor, activeReport.currency, props.currencies)}
-              </div>
-              <div className="subtle">
-                {activeReport.uncategorizedOrOtherCount > 0
-                  ? "Click to review & recategorize below"
-                  : "All spending categorized"}
-              </div>
-            </button>
-          </div>
-
-          {/* Chart 1: Donut + Ranked Category Breakdown */}
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Where your money went · {props.monthLabel}</h2>
-                <span className="subtle">Click any category to filter movements and isolate its monthly trend</span>
-              </div>
-              <span className="mono subtle">{activeReport.currency}</span>
-            </div>
-
-            {activeReport.categories.length === 0 ? (
-              <p className="muted" style={{ margin: 0 }}>
-                No observed spending in {props.monthLabel} ({activeReport.currency}).
-              </p>
-            ) : (
-              <div className="spending-split">
-                <CategoryDonutChart
-                  report={activeReport}
-                  currencies={props.currencies}
-                  focusedKey={props.focusedCategoryKey}
-                  onSelect={toggleCategoryFocus}
-                />
-                <div className="spending-cat-list">
-                  {activeReport.categories.map((cat) => {
-                    const key = catSelectionKey(cat.categoryId);
-                    const isFocused = props.focusedCategoryKey === key;
-                    const color = categoryColor(cat.categoryId);
-                    const maxCat = Math.max(
-                      ...activeReport.categories.map((entry) => Math.max(0, entry.amountMinor)),
-                      1
-                    );
-                    const widthPct = cat.amountMinor > 0 ? Math.max(2, Math.round((cat.amountMinor / maxCat) * 100)) : 0;
-
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        className={`spending-cat-row ${isFocused ? "selected" : ""}`}
-                        onClick={() => toggleCategoryFocus(cat.categoryId)}
-                      >
-                        <div className="spending-cat-top">
-                          <span className="spending-cat-name">
-                            <span className="cat-dot" style={{ background: color }} />
-                            <span>{cat.categoryName}</span>
-                            <span className="subtle">({cat.transactionCount})</span>
-                          </span>
-                          <span className="spending-cat-right mono">
-                            <span>{fmt(cat.amountMinor, activeReport.currency, props.currencies)}</span>
-                            <span className="subtle">{cat.sharePct.toFixed(1)}%</span>
-                          </span>
-                        </div>
-                        <div className="progress-track">
-                          <div className="progress-fill" style={{ width: `${widthPct}%`, background: color }} />
-                        </div>
-                        <div className="spending-cat-meta subtle">
-                          <span>
-                            vs prev:{" "}
-                            <span
-                              className="mono"
-                              style={{
-                                color:
-                                  cat.deltaMinor > 0
-                                    ? "var(--danger)"
-                                    : cat.deltaMinor < 0
-                                      ? "var(--ok)"
-                                      : "var(--text-3)"
-                              }}
-                            >
-                              {cat.deltaMinor > 0 ? "+" : ""}
-                              {fmt(cat.deltaMinor, activeReport.currency, props.currencies)}
-                            </span>
-                          </span>
-                          <span>
-                            avg {props.report.monthsCount}m:{" "}
-                            <span className="mono">{fmt(cat.avgWindowMinor, activeReport.currency, props.currencies)}</span>
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+            </>
+          ) : null}
 
           {/* Chart 2 & Chart 3 */}
           <div className="spending-charts-grid" id="spending-mom-chart">
@@ -527,7 +552,7 @@ export function SpendingAnalyticsSection(props: Props) {
                       ? "Other / Uncategorized movements"
                       : focusedCategory
                         ? `${focusedCategory.categoryName} movements`
-                        : `All observed movements · ${props.monthLabel}`}
+                        : `All spending movements · ${props.monthLabel}`}
                   </h2>
                   <span className="subtle">
                     {filteredItems.length} item{filteredItems.length === 1 ? "" : "s"} · click any category pill to recategorize live
@@ -571,6 +596,7 @@ export function SpendingAnalyticsSection(props: Props) {
                             id={item.refId}
                             categoryId={item.categoryId}
                             categories={props.categories}
+                            allowClear={item.paymentMethod === "transfer"}
                           />
                           <div
                             className="list-row-amount"
