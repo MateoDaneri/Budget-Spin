@@ -19,6 +19,7 @@ export type PlanBreakdownBucketKind =
   | "unplanned";
 
 export type CardStatementSummary = {
+  issuedOn?: string;
   dueDate: string;
   totalUyuMinor: number | null;
   totalUsdMinor: number | null;
@@ -53,9 +54,14 @@ export type PlanBreakdownBucket = {
   /** observedMinor - plannedMinor (positive = over plan / extra spend). */
   deltaMinor: number;
   movementCount: number;
-  /** Informational card statement total due in this month (prior billing cycle; never added to Observed). */
+  /** True when Observed for this card bucket uses the Visa statement total due in this month. */
+  usesStatementBasis: boolean;
+  /** Visa statement total due in this month for this currency (if a statement was ingested). */
   statementDueMinor: number | null;
   statementDueDate: string | null;
+  /** Current-month credit card purchases accruing toward next month's statement (excluded from Observed when usesStatementBasis is true). */
+  accruingCardMinor: number;
+  accruingCardCount: number;
   /** Card estimate + card-billed subscriptions grouped inside a credit card bucket. */
   subItems: PlanBreakdownSubItem[];
 };
@@ -64,9 +70,9 @@ export type PlanBreakdownMovement = {
   key: string;
   date: string;
   description: string;
-  source: "transaction" | "splitwise";
+  source: "transaction" | "splitwise" | "statement";
   refId: number;
-  paymentMethod: "credit" | "debit" | "transfer" | "splitwise" | null;
+  paymentMethod: "credit" | "debit" | "transfer" | "splitwise" | "statement" | null;
   isRefund: boolean;
   isPaired: boolean;
   pairPaidMinor: number | null;
@@ -85,6 +91,9 @@ export type PlanVsActualCurrencyBreakdown = {
   observedTotalMinor: number;
   varianceMinor: number | null;
   status: PlanComparisonStatus;
+  /** Bar widths (0-100) relative to the larger of planned and observed. Display only, never money. */
+  plannedPercent: number;
+  observedPercent: number;
   /** Unpaid non-card manual/automatic planned commitments still expected in this month. */
   pendingPlannedMinor: number;
   pendingCount: number;
@@ -92,6 +101,8 @@ export type PlanVsActualCurrencyBreakdown = {
   unplannedCount: number;
   buckets: PlanBreakdownBucket[];
   movements: PlanBreakdownMovement[];
+  /** Current-month credit purchases accruing toward next statement when card bucket uses statement basis (never double-counted in observedTotalMinor). */
+  accruingCardMovements: PlanBreakdownMovement[];
 };
 
 export type BuildPlanVsActualBreakdownInput = {
@@ -106,6 +117,11 @@ export type BuildPlanVsActualBreakdownInput = {
   cardStatements?: readonly CardStatementSummary[];
 };
 
+function percentOf(part: number, whole: number): number {
+  if (whole <= 0 || part <= 0) return 0;
+  return Math.min(100, Math.max(1, Math.round((part * 100) / whole)));
+}
+
 /**
  * Reconciles Planned vs Observed spending per currency into mutually exclusive
  * buckets so every planned commitment and every observed contribution is
@@ -113,6 +129,11 @@ export type BuildPlanVsActualBreakdownInput = {
  *   - sum(bucket.plannedMinor)  === plannedTotalMinor
  *   - sum(bucket.observedMinor) === observedTotalMinor
  *   - sum(bucket.deltaMinor)    === observedTotalMinor - plannedTotalMinor
+ *
+ * When a currency has an active budgeted credit-card payment commitment AND a
+ * Visa statement due in the selected month, the card bucket uses the statement
+ * total (cash-flow basis) and current-month credit card purchases are surfaced
+ * separately in `accruingCardMovements` without double-counting.
  */
 export function buildPlanVsActualBreakdowns(
   input: BuildPlanVsActualBreakdownInput
@@ -178,6 +199,9 @@ export function buildPlanVsActualBreakdowns(
             ? monthStatement.totalUsdMinor
             : null;
     const statementDueDate = statementDueMinor !== null && monthStatement ? monthStatement.dueDate : null;
+    const usesStatementBasis = hasCardPool && statementDueMinor !== null;
+    const movements: PlanBreakdownMovement[] = [];
+    const accruingCardMovements: PlanBreakdownMovement[] = [];
 
     if (hasCardPool) {
       const cardPlannedMinor =
@@ -216,6 +240,7 @@ export function buildPlanVsActualBreakdowns(
       }
 
       const firstCard = cardPaymentEntries[0];
+      const cardName = cardPaymentEntries.length === 1 ? firstCard.item.description : "Credit card spending";
       const cardPaidAt = cardPaymentEntries
         .map((e) => e.row?.paidAt ?? e.row?.cardPaymentNoticeDate ?? null)
         .find((d): d is string => d !== null) ?? null;
@@ -223,14 +248,20 @@ export function buildPlanVsActualBreakdowns(
         (e) => Boolean(e.row?.paidAt || e.row?.cardPaymentNoticeDate)
       );
 
-      registerBucket({
+      const subsNote =
+        cardBilledEntries.length > 0
+          ? ` · includes ${cardBilledEntries.length} card-billed sub${cardBilledEntries.length === 1 ? "" : "s"}`
+          : "";
+      const dueLabel = statementDueDate ? statementDueDate.slice(5, 10) : input.month;
+      const cardSubtitle = usesStatementBasis
+        ? `Visa statement due ${dueLabel} vs estimate${subsNote}`
+        : `Card purchases this month vs estimate${subsNote}`;
+
+      const cardBucket: PlanBreakdownBucket = {
         id: "card",
         kind: "card_pool",
-        name: cardPaymentEntries.length === 1 ? firstCard.item.description : "Credit card spending",
-        subtitle:
-          cardBilledEntries.length > 0
-            ? `Card purchases this month vs estimate · includes ${cardBilledEntries.length} card-billed sub${cardBilledEntries.length === 1 ? "" : "s"}`
-            : "Card purchases this month vs card payment estimate",
+        name: cardName,
+        subtitle: cardSubtitle,
         commitmentId: cardPaymentEntries.length === 1 ? firstCard.item.id : null,
         categoryId: cardPaymentEntries.length === 1 ? firstCard.item.categoryId : null,
         categoryName: cardPaymentEntries.length === 1 ? firstCard.item.categoryName : null,
@@ -239,13 +270,38 @@ export function buildPlanVsActualBreakdowns(
         paidAt: cardPaidAt,
         status: allCardsPaid ? "paid" : (firstCard.row?.status ?? "pending"),
         plannedMinor: cardPlannedMinor,
-        observedMinor: 0,
-        deltaMinor: -cardPlannedMinor,
-        movementCount: 0,
+        observedMinor: statementDueMinor !== null ? statementDueMinor : 0,
+        deltaMinor: (statementDueMinor !== null ? statementDueMinor : 0) - cardPlannedMinor,
+        movementCount: statementDueMinor !== null ? 1 : 0,
+        usesStatementBasis,
         statementDueMinor,
         statementDueDate,
+        accruingCardMinor: 0,
+        accruingCardCount: 0,
         subItems
-      });
+      };
+
+      registerBucket(cardBucket);
+
+      if (statementDueMinor !== null) {
+        movements.push({
+          key: `statement-${currency}-${statementDueDate ?? input.month}`,
+          date: cardPaidAt ? cardPaidAt.slice(0, 10) : (statementDueDate ?? `${input.month}-01`),
+          description: `${cardName} · Visa statement (due ${statementDueDate ?? input.month})`,
+          source: "statement",
+          refId: cardBucket.commitmentId ?? 0,
+          paymentMethod: "statement",
+          isRefund: false,
+          isPaired: false,
+          pairPaidMinor: null,
+          categoryId: cardBucket.categoryId,
+          categoryName: cardBucket.categoryName ?? "Credit card",
+          amountMinor: statementDueMinor,
+          bucketId: cardBucket.id,
+          bucketLabel: cardBucket.name,
+          bucketKind: "card_pool"
+        });
+      }
     }
 
     // Lookup maps for non-card commitments (deterministic commitment ID order so attribution is stable).
@@ -304,8 +360,11 @@ export function buildPlanVsActualBreakdowns(
         observedMinor: 0,
         deltaMinor: -entry.grossMinor,
         movementCount: 0,
+        usesStatementBasis: false,
         statementDueMinor: null,
         statementDueDate: null,
+        accruingCardMinor: 0,
+        accruingCardCount: 0,
         subItems: []
       });
     }
@@ -344,8 +403,11 @@ export function buildPlanVsActualBreakdowns(
         observedMinor: 0,
         deltaMinor: 0,
         movementCount: 0,
+        usesStatementBasis: false,
         statementDueMinor: null,
         statementDueDate: null,
+        accruingCardMinor: 0,
+        accruingCardCount: 0,
         subItems: []
       };
       pendingUnbudgetedBuckets.set(bucketId, unbudgetedBucket);
@@ -372,12 +434,13 @@ export function buildPlanVsActualBreakdowns(
       observedMinor: 0,
       deltaMinor: 0,
       movementCount: 0,
+      usesStatementBasis: false,
       statementDueMinor: null,
       statementDueDate: null,
+      accruingCardMinor: 0,
+      accruingCardCount: 0,
       subItems: []
     };
-
-    const movements: PlanBreakdownMovement[] = [];
 
     for (const contribution of input.actual.contributions) {
       if (contribution.currency !== currency) continue;
@@ -428,10 +491,7 @@ export function buildPlanVsActualBreakdowns(
         targetBucket = unplannedBucket;
       }
 
-      targetBucket.observedMinor += contribution.amountMinor;
-      targetBucket.movementCount += 1;
-
-      movements.push({
+      const movement: PlanBreakdownMovement = {
         key: `${contribution.source}-${contribution.refId}`,
         date: contribution.date,
         description,
@@ -447,7 +507,21 @@ export function buildPlanVsActualBreakdowns(
         bucketId: targetBucket.id,
         bucketLabel: targetBucket.name,
         bucketKind: targetBucket.kind
-      });
+      };
+
+      // When the card bucket uses the Visa statement total (cash-flow basis),
+      // current-month credit purchases accrue toward next month's statement and
+      // are surfaced separately without double-counting into Observed.
+      if (targetBucket.kind === "card_pool" && usesStatementBasis) {
+        targetBucket.accruingCardMinor += contribution.amountMinor;
+        targetBucket.accruingCardCount += 1;
+        accruingCardMovements.push(movement);
+        continue;
+      }
+
+      targetBucket.observedMinor += contribution.amountMinor;
+      targetBucket.movementCount += 1;
+      movements.push(movement);
     }
 
     for (const unbudgeted of pendingUnbudgetedBuckets.values()) {
@@ -475,31 +549,54 @@ export function buildPlanVsActualBreakdowns(
     });
 
     // Default movement order: newest first (UI can switch to largest first).
-    movements.sort(
-      (a, b) =>
-        b.date.localeCompare(a.date) ||
-        Math.abs(b.amountMinor) - Math.abs(a.amountMinor) ||
-        a.key.localeCompare(b.key)
-    );
+    const sortMovementsDefault = (a: PlanBreakdownMovement, b: PlanBreakdownMovement) =>
+      b.date.localeCompare(a.date) ||
+      Math.abs(b.amountMinor) - Math.abs(a.amountMinor) ||
+      a.key.localeCompare(b.key);
+    movements.sort(sortMovementsDefault);
+    accruingCardMovements.sort(sortMovementsDefault);
 
     const pendingBuckets = buckets.filter(
       (b) => (b.kind === "manual" || b.kind === "automatic") && !b.isPaid && b.observedMinor === 0 && b.plannedMinor > 0
     );
     const pendingPlannedMinor = pendingBuckets.reduce((sum, b) => sum + b.plannedMinor, 0);
 
+    const hasPlan = comparison.plannedMinor !== null;
+    const plannedTotalMinor = comparison.plannedMinor ?? 0;
+    const observedTotalMinor = buckets.reduce((sum, b) => sum + b.observedMinor, 0);
+    const varianceMinor = hasPlan ? observedTotalMinor - plannedTotalMinor : null;
+    const status: PlanComparisonStatus =
+      varianceMinor === null
+        ? "no-plan"
+        : varianceMinor > 0
+          ? "over"
+          : varianceMinor === 0
+            ? "on-plan"
+            : "under";
+    const scale = Math.max(plannedTotalMinor, observedTotalMinor);
+    const plannedPercent = hasPlan ? percentOf(plannedTotalMinor, scale) : 0;
+    const observedPercent = hasPlan
+      ? percentOf(observedTotalMinor, scale)
+      : observedTotalMinor > 0
+        ? 100
+        : 0;
+
     return {
       currency,
-      hasPlan: comparison.plannedMinor !== null,
-      plannedTotalMinor: comparison.plannedMinor ?? 0,
-      observedTotalMinor: comparison.observedMinor,
-      varianceMinor: comparison.differenceMinor,
-      status: comparison.status,
+      hasPlan,
+      plannedTotalMinor,
+      observedTotalMinor,
+      varianceMinor,
+      status,
+      plannedPercent,
+      observedPercent,
       pendingPlannedMinor,
       pendingCount: pendingBuckets.length,
       unplannedObservedMinor: unplannedBucket.observedMinor,
       unplannedCount: unplannedBucket.movementCount,
       buckets,
-      movements
+      movements,
+      accruingCardMovements
     };
   });
 }

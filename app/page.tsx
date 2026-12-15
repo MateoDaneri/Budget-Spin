@@ -41,7 +41,7 @@ import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths 
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
-import { comparePlanWithObserved, plannedExpenseByCurrency } from "@/src/finance/plan-vs-actual";
+import { buildPlanVsActualBreakdowns } from "@/src/finance/plan-vs-actual-breakdown";
 import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
 import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
 
@@ -61,7 +61,10 @@ export default async function DashboardPage({ searchParams }: Props) {
 
   const currencies = listCurrencies();
   const baseCurrency = getBaseCurrency();
-  const expenseCategories = listCategories("expense", true).map((c) => ({ id: c.id, name: c.name }));
+  const allExpenseCategories = listCategories("expense", false);
+  const expenseCategories = allExpenseCategories
+    .filter((c) => c.isActive)
+    .map((c) => ({ id: c.id, name: c.name }));
   const displayMoneyContext = await getDisplayMoneyContext(currencies);
   const incomes = listIncomeItems();
   const budgetedCommitments = listBudgetedCommitments();
@@ -100,7 +103,6 @@ export default async function DashboardPage({ searchParams }: Props) {
 
   const actual = calculateActualMonth(month, transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds);
   const suggestions = suggestPairs(month, transactions, shared, minorUnits, exclusions, confirmations);
-  const planComparison = comparePlanWithObserved(plannedExpenseByCurrency(month, adjustedMonthCommitments), actual.totals);
 
   const realNet = monthlyNetByCurrency(month, incomes, actual);
   const { balances, quality } = balanceByCurrency({
@@ -140,6 +142,7 @@ export default async function DashboardPage({ searchParams }: Props) {
   // Commitments month rows for Needs Attention + Inspector Summary.
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
+  const cardStatements = listCardStatements();
   const commitmentRows = commitmentsForMonth({
     month,
     today,
@@ -210,14 +213,26 @@ export default async function DashboardPage({ searchParams }: Props) {
     });
   }
 
-  const planBars: OverviewPlanBar[] = planComparison.map((c) => ({
-    currency: c.currency,
-    plannedFormatted: c.plannedMinor !== null ? showAmount(c.currency, c.plannedMinor) : null,
-    observedFormatted: showAmount(c.currency, c.observedMinor),
-    differenceFormatted: c.differenceMinor !== null ? showAmount(c.currency, Math.abs(c.differenceMinor)) : null,
-    status: c.status,
-    plannedPercent: c.plannedPercent,
-    observedPercent: c.observedPercent
+  const planBreakdowns = buildPlanVsActualBreakdowns({
+    month,
+    budgetedCommitments,
+    cardBilledIds,
+    commitmentRows,
+    actual,
+    transactions,
+    shared,
+    categories: allExpenseCategories.map((c) => ({ id: c.id, name: c.name })),
+    cardStatements
+  });
+
+  const planBars: OverviewPlanBar[] = planBreakdowns.map((b) => ({
+    currency: b.currency,
+    plannedFormatted: b.hasPlan ? showAmount(b.currency, b.plannedTotalMinor) : null,
+    observedFormatted: showAmount(b.currency, b.observedTotalMinor),
+    differenceFormatted: b.varianceMinor !== null ? showAmount(b.currency, Math.abs(b.varianceMinor)) : null,
+    status: b.status,
+    plannedPercent: b.plannedPercent,
+    observedPercent: b.observedPercent
   }));
 
   const spendingReport = buildMonthlySpendingReport({
@@ -286,7 +301,7 @@ export default async function DashboardPage({ searchParams }: Props) {
   }));
 
   // Visa statements due this month & sync health.
-  const statements = listCardStatements().filter((s) => s.dueDate.startsWith(month));
+  const statements = cardStatements.filter((s) => s.dueDate.startsWith(month));
   const uyuCurrency = currencies.find((c) => c.code === "UYU");
   const usdCurrency = currencies.find((c) => c.code === "USD");
   const visaSummary =
