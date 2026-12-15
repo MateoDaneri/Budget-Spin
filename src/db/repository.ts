@@ -1389,12 +1389,12 @@ export function latestExpenseFxRate(currencyCode: string): number | null {
   return row?.fx_rate_to_base ?? null;
 }
 
-export type Contact = { id: number; last4: string; name: string; isOwn: boolean };
+export type Contact = { id: number; last4: string; name: string; isOwn: boolean; splitwiseCounterpartyId: number | null };
 
 export function listContacts(): Contact[] {
   migrate();
-  const rows = getDb().prepare("SELECT id, last4, name, is_own FROM contacts WHERE user_id = ? ORDER BY name").all(LOCAL_USER_ID) as Array<{ id: number; last4: string; name: string; is_own: number }>;
-  return rows.map((row) => ({ id: row.id, last4: row.last4, name: row.name, isOwn: row.is_own === 1 }));
+  const rows = getDb().prepare("SELECT id, last4, name, is_own, splitwise_counterparty_id FROM contacts WHERE user_id = ? ORDER BY name").all(LOCAL_USER_ID) as Array<{ id: number; last4: string; name: string; is_own: number; splitwise_counterparty_id: number | null }>;
+  return rows.map((row) => ({ id: row.id, last4: row.last4, name: row.name, isOwn: row.is_own === 1, splitwiseCounterpartyId: row.splitwise_counterparty_id ?? null }));
 }
 
 /** Names the destination of a stored outgoing transfer. The digits are re-read from the transfer, never from the form. */
@@ -1406,7 +1406,11 @@ export function saveContactForTransaction(transactionId: number, name: string, i
   const now = nowIso();
   db.prepare(`
     INSERT INTO contacts (user_id, last4, name, is_own, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id, last4) DO UPDATE SET name = excluded.name, is_own = excluded.is_own, updated_at = excluded.updated_at
+    ON CONFLICT(user_id, last4) DO UPDATE SET
+      name = excluded.name,
+      is_own = excluded.is_own,
+      splitwise_counterparty_id = CASE WHEN excluded.is_own = 1 THEN NULL ELSE contacts.splitwise_counterparty_id END,
+      updated_at = excluded.updated_at
   `).run(LOCAL_USER_ID, row.counterparty_last4, name, isOwn ? 1 : 0, now, now);
 }
 

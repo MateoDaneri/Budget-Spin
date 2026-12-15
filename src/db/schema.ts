@@ -313,13 +313,56 @@ export const splitwiseImports = sqliteTable(
     owed: text("owed"),
     payment: integer("payment", { mode: "boolean" }).notNull(),
     deleted: integer("deleted", { mode: "boolean" }).notNull(),
-    categoryId: integer("category_id").references(() => categories.id)
+    categoryId: integer("category_id").references(() => categories.id),
+    counterpartyId: integer("counterparty_id")
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.expenseId] }),
     rule("splitwise_imports_payment_check", "payment IN (0, 1)"),
-    rule("splitwise_imports_deleted_check", "deleted IN (0, 1)")
+    rule("splitwise_imports_deleted_check", "deleted IN (0, 1)"),
+    rule("splitwise_imports_counterparty_id_check", "counterparty_id IS NULL OR counterparty_id > 0")
   ]
+);
+
+export const splitwiseCounterparties = sqliteTable(
+  "splitwise_counterparties",
+  {
+    accountId: integer("account_id").notNull(),
+    counterpartyId: integer("counterparty_id").notNull(),
+    displayName: text("display_name").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.counterpartyId] }),
+    rule("splitwise_counterparties_counterparty_id_check", "counterparty_id > 0"),
+    rule("splitwise_counterparties_display_name_check", "length(display_name) BETWEEN 1 AND 80")
+  ]
+);
+
+export const splitwiseSettlementLinks = sqliteTable(
+  "splitwise_settlement_links",
+  {
+    transactionId: integer("transaction_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+    accountId: integer("account_id").notNull(),
+    expenseId: integer("expense_id").notNull(),
+    linkedAt: text("linked_at").notNull()
+  },
+  (table) => [
+    primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] }),
+    uniqueIndex("splitwise_settlement_links_transaction_idx").on(table.transactionId),
+    uniqueIndex("splitwise_settlement_links_expense_idx").on(table.accountId, table.expenseId)
+  ]
+);
+
+export const splitwiseSettlementExclusions = sqliteTable(
+  "splitwise_settlement_exclusions",
+  {
+    transactionId: integer("transaction_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+    accountId: integer("account_id").notNull(),
+    expenseId: integer("expense_id").notNull()
+  },
+  (table) => [primaryKey({ columns: [table.transactionId, table.accountId, table.expenseId] })]
 );
 
 export const importCategoryRules = sqliteTable("import_category_rules", {
@@ -414,13 +457,15 @@ export const contacts = sqliteTable(
     name: text("name").notNull(),
     isOwn: integer("is_own", { mode: "boolean" }).notNull().default(false),
     createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull()
+    updatedAt: text("updated_at").notNull(),
+    splitwiseCounterpartyId: integer("splitwise_counterparty_id")
   },
   (table) => [
     unique().on(table.userId, table.last4),
     rule("contacts_last4_check", "length(last4) BETWEEN 3 AND 4 AND last4 NOT GLOB '*[^0-9]*'"),
     rule("contacts_name_check", "length(name) BETWEEN 1 AND 80"),
-    rule("contacts_is_own_check", "is_own IN (0, 1)")
+    rule("contacts_is_own_check", "is_own IN (0, 1)"),
+    rule("contacts_splitwise_counterparty_id_check", "splitwise_counterparty_id IS NULL OR splitwise_counterparty_id > 0")
   ]
 );
 
