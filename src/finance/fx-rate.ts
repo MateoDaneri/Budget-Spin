@@ -57,7 +57,11 @@ export function clearFxRateCacheForTests(): void {
 
 function parseItauDecimal(raw: string): number | null {
   const normalized = raw.trim().replace(",", ".");
-  if (!/^\d{1,6}(?:\.\d{1,6})?$/.test(normalized)) {
+  const parts = normalized.split(".");
+  if (parts.length > 2 || !/^\d{1,6}$/.test(parts[0])) {
+    return null;
+  }
+  if (parts.length === 2 && !/^\d{1,6}$/.test(parts[1])) {
     return null;
   }
   const parsed = Number(normalized);
