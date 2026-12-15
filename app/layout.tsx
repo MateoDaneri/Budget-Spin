@@ -29,7 +29,10 @@ const fontClasses = `${inter.variable} ${jetbrainsMono.variable}`;
 
 export const metadata: Metadata = {
   title: "BudgetSpin",
-  description: "Local-first personal finance planning"
+  description: "Local-first personal finance planning",
+  icons: {
+    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }]
+  }
 };
 
 function countPendingManualObligations(): number {

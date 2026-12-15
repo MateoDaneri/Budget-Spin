@@ -26,9 +26,10 @@ export async function proxy(request: NextRequest) {
   }
 }
 
-// Only build output and the favicon skip the proxy. `/api` is no longer
-// excluded: every API route goes through decideAccess, which lets through only
-// the exact token-authenticated ingest paths (src/auth/access-policy.ts).
+// Only build output and the exact favicon files skip the proxy. `/api` is no
+// longer excluded: every API route goes through decideAccess, which lets
+// through only the exact token-authenticated ingest paths
+// (src/auth/access-policy.ts).
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"]
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico$|favicon\\.svg$).*)"]
 };
