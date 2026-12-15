@@ -347,14 +347,16 @@ Outgoing bank transfers (`kind = 'transfer_out'`) remain excluded from spending 
   - Confirming a Splitwise settlement link (`confirmSettlementLink`) atomically clears `category_id` on the linked transfer and deletes `\ttransfer:<last4>`.
 - **Single-pass spending accounting (`calculateActualMonth`):** An outgoing transfer enters `contributions` exactly once when it is in `commitment_payment_links`, **or** when it has a numeric `categoryId`, is not an own-account destination (`ownDestinations`), and is not in `settlementTransferIds`. A transfer that is both commitment-linked and categorized is counted once (no double counting). Unlinked categorized transfers roll into their matching `budget_only` category budget or `Unplanned / Outside plan` in Plan vs Actual.
 
-## Unified UYU/USD Overview & FX fail-closed rules
+## Overview UYU / USD Account Switching & FX fail-closed rules
 
-- **In-memory FX cache (`src/finance/fx-rate.ts`):** `fetchLatestFxRate` uses `cache: "no-store"` with a 5 s `AbortSignal.timeout` and a bounded in-memory 6-hour TTL cache (max 32 entries, in-flight deduplication), avoiding Next.js filesystem cache writes (`EACCES` in non-root containers).
-- **Fail-closed UYU + USD unification (`unifyUyuUsdMinor`, `unifiedBalancePosition`, `buildUnifiedSpendingOverview`):**
-  - Default Overview display is unified `UYU`; holding `Cmd + Ctrl` (or clicking the header pill) switches live to `USD` using the current `USD → UYU` rate.
-  - If USD activity is non-zero and FX is unavailable, unified totals return `null` instead of fabricating a sum, falling back to native per-currency figures.
-  - When at least one opening balance is configured, `unifiedBalancePosition` tracks anchored currencies from their own `asOfDate` and any unanchored `UYU`/`USD` currency's net movements strictly in `(earliestAsOfDate, today]` so Total balance reflects both UYU and USD flows.
-  - `buildUnifiedSpendingOverview` computes `selectedMonthTotalUyuMinor` as the exact sum of category UYU amounts so the Hero "Spent this month" card and the "Where your money went" donut reconcile to the cent.
+- **In-memory FX cache (`src/finance/fx-rate.ts`):** `fetchLatestFxRate` uses `cache: "no-store"` with a 5 s `AbortSignal.timeout` and a bounded in-memory 6-hour TTL cache (max 64 entries, in-flight deduplication), avoiding Next.js filesystem cache writes (`EACCES` in non-root containers).
+- **Per-account UYU / USD Overview (`src/finance/overview-account.ts`, `OverviewWorkspace.tsx`):**
+  - Overview displays **native per-account figures** for the selected currency (`UYU` by default); holding `Cmd + Ctrl` (or clicking the header pill / Section 5 currency tabs) switches live between the **`UYU` account** and the **`USD` account** — **never** translating or summing UYU expenses into USD (or vice versa).
+  - Switching updates Hero Balance (`Balance · UYU/USD`), Hero Spent (`Spent this month · UYU/USD`), *Where your money went* donut and categories, *Spent vs plan*, and *Spending trends & movements* in lockstep, with zero FX dependency (works even when FX is unavailable).
+  - Fail-closed currency isolation: when the selected account (`UYU` or `USD`) has no balance or spending records, Overview renders an explicit empty/setup state for that account instead of silently falling back to the other currency.
+- **Unification helpers (`unifyUyuUsdMinor`, `unifiedBalancePosition`, `buildUnifiedSpendingOverview`):**
+  - Remain available as fail-closed primitives: if USD activity is non-zero and FX is unavailable, unified totals return `null` instead of fabricating a sum.
+  - When at least one opening balance is configured, `unifiedBalancePosition` computes native rows for anchored currencies from their own `asOfDate` and any unanchored `UYU`/`USD` currency's net movements strictly in `(earliestAsOfDate, today]`.
 
 ## Automatic historical FX (Itaú Link + Frankfurter backfill, migration `0012`)
 

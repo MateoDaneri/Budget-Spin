@@ -15,7 +15,13 @@ import type { Currency } from "@/src/db/repository";
 import type { UnifiedBalancePosition } from "@/src/finance/cash-position";
 import type { DisplayMoneyValue } from "@/src/finance/display-money";
 import { formatMoney } from "@/src/finance/money";
-import type { MonthlySpendingReport, UnifiedSpendingOverview } from "@/src/finance/spending-analytics";
+import {
+  resolveActiveOverviewAccount,
+  resolveInitialOverviewAccount,
+  selectOverviewAccountSlice,
+  type OverviewAccountCurrency
+} from "@/src/finance/overview-account";
+import type { MonthlySpendingReport, SpendingCategorySummary } from "@/src/finance/spending-analytics";
 
 export type OverviewAttentionItem = {
   key: string;
@@ -74,10 +80,7 @@ type Props = {
   nextMonth: string;
   todayMonth: string;
   baseCurrencyCode: string;
-  usdToUyuRate: number | null;
-  usdToUyuDate: string | null;
   unifiedBalance: UnifiedBalancePosition;
-  unifiedSpending: UnifiedSpendingOverview;
   spendingProvisional: boolean;
   attention: OverviewAttentionItem[];
   planBars: OverviewPlanBar[];
@@ -118,28 +121,33 @@ export function OverviewWorkspace(props: Props) {
   const [isCategorizing, startCategorize] = useTransition();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [expandSignal, setExpandSignal] = useState(0);
-  const [selectedSpendingCurrency, setSelectedSpendingCurrency] = useState<string>(props.initialSpendingCurrency);
+  const [pinnedAccount, setPinnedAccount] = useState<OverviewAccountCurrency>(() =>
+    resolveInitialOverviewAccount(props.initialSpendingCurrency)
+  );
+  const [holdSwitch, setHoldSwitch] = useState(false);
+  const [extraSpendingCurrency, setExtraSpendingCurrency] = useState<string | null>(() => {
+    const requested = props.initialSpendingCurrency.trim().toUpperCase();
+    return requested !== "UYU" && requested !== "USD" ? requested : null;
+  });
   const [focusedCategoryKey, setFocusedCategoryKey] = useState<string | null>(null);
   const [onlyUncategorized, setOnlyUncategorized] = useState(false);
-  const [holdUsd, setHoldUsd] = useState(false);
-  const [pinnedUsd, setPinnedUsd] = useState(false);
 
-  // Global Cmd + Ctrl hold-to-preview USD (macOS Meta + Control)
+  // Global Cmd + Ctrl hold-to-switch between UYU and USD accounts (macOS Meta + Control)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.repeat) return;
       if (e.metaKey && e.ctrlKey) {
-        setHoldUsd(true);
+        setHoldSwitch(true);
       }
     }
     function onKeyUp(e: KeyboardEvent) {
-      setHoldUsd(e.metaKey && e.ctrlKey);
+      setHoldSwitch(e.metaKey && e.ctrlKey);
     }
     function clearHold() {
-      setHoldUsd(false);
+      setHoldSwitch(false);
     }
     function onVisibilityChange() {
-      if (document.hidden) setHoldUsd(false);
+      if (document.hidden) setHoldSwitch(false);
     }
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -153,36 +161,48 @@ export function OverviewWorkspace(props: Props) {
     };
   }, []);
 
-  const showUsd = props.usdToUyuRate !== null && (pinnedUsd || holdUsd);
-  const displayCurrency = showUsd ? "USD" : "UYU";
+  const activeAccount = resolveActiveOverviewAccount(pinnedAccount, holdSwitch);
+  const otherAccount: OverviewAccountCurrency = activeAccount === "UYU" ? "USD" : "UYU";
+  const isUsdAccount = activeAccount === "USD";
+  const accountSlice = selectOverviewAccountSlice({
+    account: activeAccount,
+    balance: props.unifiedBalance,
+    spendingReport: props.spendingReport
+  });
+  const effectiveSpendingCurrency =
+    holdSwitch || !extraSpendingCurrency ? activeAccount : extraSpendingCurrency;
+  const currencyQuery = pinnedAccount === "USD" ? "&currency=USD" : "";
+
+  const handleToggleAccount = () => {
+    setPinnedAccount((prev) => (prev === "UYU" ? "USD" : "UYU"));
+    setExtraSpendingCurrency(null);
+    setFocusedCategoryKey(null);
+    setOnlyUncategorized(false);
+  };
+
+  const handleSelectSpendingCurrency = (code: string) => {
+    if (code === "UYU" || code === "USD") {
+      setPinnedAccount(code);
+      setExtraSpendingCurrency(null);
+    } else {
+      setExtraSpendingCurrency(code);
+    }
+  };
 
   const toggleCategoryFocus = (categoryId: number | null) => {
     const key = catSelectionKey(categoryId);
     const nextKey = focusedCategoryKey === key ? null : key;
     setOnlyUncategorized(false);
+    setExtraSpendingCurrency(null);
     setFocusedCategoryKey(nextKey);
-    if (nextKey !== null) {
-      const hasMatch = (r: MonthlySpendingReport["reports"][number]) =>
-        r.items.some((item) => catSelectionKey(item.categoryId) === nextKey) ||
-        r.categories.some((c) => catSelectionKey(c.categoryId) === nextKey);
-      const currentReport = props.spendingReport.reports.find((r) => r.currency === selectedSpendingCurrency);
-      if (!currentReport || !hasMatch(currentReport)) {
-        const alt = props.spendingReport.reports.find(hasMatch);
-        if (alt) setSelectedSpendingCurrency(alt.currency);
-      }
-    }
   };
 
   const toggleOnlyUncategorized = () => {
     const next = !onlyUncategorized;
     setFocusedCategoryKey(null);
+    setExtraSpendingCurrency(null);
     setOnlyUncategorized(next);
     if (next) {
-      const currentReport = props.spendingReport.reports.find((r) => r.currency === selectedSpendingCurrency);
-      if (!currentReport || currentReport.uncategorizedOrOtherCount === 0) {
-        const alt = props.spendingReport.reports.find((r) => r.uncategorizedOrOtherCount > 0);
-        if (alt) setSelectedSpendingCurrency(alt.currency);
-      }
       const el = document.getElementById("spending-movements");
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -216,92 +236,55 @@ export function OverviewWorkspace(props: Props) {
     });
   };
 
-  // Hero 1: Total balance
+  // Hero 1: Account balance (native UYU or native USD — never converted across accounts)
+  const balanceRow = accountSlice.balanceRow;
   const balanceProvisional =
-    props.unifiedBalance.configured &&
+    balanceRow !== null &&
     props.unifiedBalance.quality.ambiguous + props.unifiedBalance.quality.omitted > 0;
-  const heroBalanceMinor = showUsd
-    ? props.unifiedBalance.totalUsdMinor
-    : props.unifiedBalance.totalUyuMinor;
-  const balanceNativeParts = props.unifiedBalance.native
-    .filter((row) => row.currency === "UYU" || row.currency === "USD")
-    .map((row) => fmtCurrency(row.balanceMinor, row.currency, props.currencies));
-  const balanceUnconvertedParts = props.unifiedBalance.unconverted.map((row) =>
-    fmtCurrency(row.amountMinor, row.currency, props.currencies)
-  );
-  const balanceOnlyUnconverted =
-    balanceNativeParts.length === 0 && balanceUnconvertedParts.length > 0;
-  const balanceHeadlineUsesNativeFallback = heroBalanceMinor === null && !balanceOnlyUnconverted;
 
-  // Hero 2: Spent this month
+  // Hero 2: Spent this month (native UYU or native USD)
   const spentHeading =
     props.month === props.todayMonth ? "Spent this month" : `Spent in ${props.monthLabel}`;
-  const heroSpentMinor = showUsd
-    ? props.unifiedSpending.selectedMonthTotalUsdMinor
-    : props.unifiedSpending.selectedMonthTotalUyuMinor;
-  const spentNativeParts = props.unifiedSpending.nativeTotals.map((row) =>
-    fmtCurrency(row.amountMinor, row.currency, props.currencies)
-  );
-  const spentUnconvertedParts = props.unifiedSpending.unconvertedTotals.map((row) =>
-    fmtCurrency(row.amountMinor, row.currency, props.currencies)
-  );
-  const spentOnlyUnconverted =
-    spentNativeParts.length === 0 && spentUnconvertedParts.length > 0;
-  const spentHeadlineUsesNativeFallback = heroSpentMinor === null && !spentOnlyUnconverted;
-
-  const momPct = props.unifiedSpending.momDeltaPct;
-  const momDeltaMinor = showUsd
-    ? props.unifiedSpending.momDeltaUsdMinor
-    : props.unifiedSpending.momDeltaUyuMinor;
+  const momPct = accountSlice.momDeltaPct;
+  const momDeltaMinor = accountSlice.momDeltaMinor;
   const momSign = momPct !== null ? (momPct > 0 ? "+" : momPct < 0 ? "−" : "") : "";
   const momLabel =
     momPct !== null
       ? `${momSign}${Math.abs(momPct)}% vs ${props.prevMonthShortLabel}`
       : momDeltaMinor !== null && momDeltaMinor !== 0
-        ? `${momDeltaMinor > 0 ? "+" : "−"}${fmtCurrency(Math.abs(momDeltaMinor), displayCurrency, props.currencies)} vs ${props.prevMonthShortLabel}`
+        ? `${momDeltaMinor > 0 ? "+" : "−"}${fmtCurrency(Math.abs(momDeltaMinor), activeAccount, props.currencies)} vs ${props.prevMonthShortLabel}`
         : null;
 
   const maxCategoryVal = Math.max(
-    ...props.unifiedSpending.categories.map((entry) =>
-      Math.max(0, (showUsd ? entry.usdMinor : entry.uyuMinor) ?? 0)
-    ),
+    ...accountSlice.categories.map((entry) => Math.max(0, entry.amountMinor)),
     1
   );
+
+  const accountPlanBars = props.planBars.filter((bar) => bar.currency === activeAccount);
 
   const center = (
     <>
       <header className="ws-header">
         <div>
           <h1 className="ws-title">{props.monthLabel}</h1>
-          <p className="ws-subtitle">Overview</p>
+          <p className="ws-subtitle">Overview · {activeAccount} account</p>
         </div>
         <div className="ws-actions">
           <button
             type="button"
-            className={`fx-mode-pill ${showUsd ? "active" : ""}`}
-            aria-pressed={showUsd}
-            disabled={props.usdToUyuRate === null}
-            onClick={() => setPinnedUsd((prev) => !prev)}
-            title={
-              props.usdToUyuRate === null
-                ? "FX unavailable"
-                : showUsd
-                  ? `Showing USD (1 USD = $${props.usdToUyuRate.toFixed(2)} UYU${props.usdToUyuDate ? ` · ${props.usdToUyuDate}` : ""}). Click to return to UYU.`
-                  : `Hold ⌘⌃ to preview in USD, or click to pin USD (1 USD = $${props.usdToUyuRate.toFixed(2)} UYU).`
-            }
+            className={`fx-mode-pill ${isUsdAccount ? "active" : ""}`}
+            aria-pressed={isUsdAccount}
+            onClick={handleToggleAccount}
+            title={`Viewing ${activeAccount} account. Hold ⌘⌃ to preview ${otherAccount} account, or click to switch to ${otherAccount}.`}
           >
-            {props.usdToUyuRate === null
-              ? "UYU · FX unavailable"
-              : showUsd
-                ? `USD · 1 USD = $${props.usdToUyuRate.toFixed(2)} UYU`
-                : "UYU · Hold ⌘⌃ for USD"}
+            {`${activeAccount} · Hold ⌘⌃ for ${otherAccount}`}
           </button>
           <nav className="month-picker" aria-label="Choose month">
-            <Link href={`/?month=${props.prevMonth}`} aria-label="Previous month">
+            <Link href={`/?month=${props.prevMonth}${currencyQuery}`} aria-label="Previous month">
               ←
             </Link>
-            <Link href={`/?month=${props.todayMonth}`}>Today</Link>
-            <Link href={`/?month=${props.nextMonth}`} aria-label="Next month">
+            <Link href={`/?month=${props.todayMonth}${currencyQuery}`}>Today</Link>
+            <Link href={`/?month=${props.nextMonth}${currencyQuery}`} aria-label="Next month">
               →
             </Link>
           </nav>
@@ -318,12 +301,12 @@ export function OverviewWorkspace(props: Props) {
         </div>
       </header>
 
-      {/* Section 1 — Top Hero Strip: Total balance + Spent this month */}
+      {/* Section 1 — Top Hero Strip: Account balance + Spent this month */}
       <section aria-label="Key totals">
         <div className="overview-hero-grid">
           <div className="kpi-card overview-hero-card">
             <div className="kpi-label">
-              <span>Total balance</span>
+              <span>Balance · {activeAccount}</span>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 {balanceProvisional ? <span className="badge badge-warn">Provisional</span> : null}
                 <Link href="/settings?tab=balance" className="subtle">
@@ -331,85 +314,50 @@ export function OverviewWorkspace(props: Props) {
                 </Link>
               </div>
             </div>
-            {!props.unifiedBalance.configured ? (
+            {!balanceRow ? (
               <>
                 <div className="overview-hero-value">
                   <Link href="/settings?tab=balance" style={{ color: "var(--accent)" }}>
-                    Set your balance
+                    Set your {activeAccount} balance
                   </Link>
                 </div>
-                <div className="subtle">Add your current UYU or USD balance to track cash flow.</div>
+                <div className="subtle">Add your current {activeAccount} balance to track cash flow.</div>
               </>
             ) : (
               <>
                 <div className="overview-hero-value">
-                  {balanceOnlyUnconverted
-                    ? balanceUnconvertedParts.join(" · ")
-                    : heroBalanceMinor !== null
-                      ? fmtCurrency(heroBalanceMinor, displayCurrency, props.currencies)
-                      : balanceNativeParts.join(" · ") || fmtCurrency(0, "UYU", props.currencies)}
+                  {fmtCurrency(balanceRow.balanceMinor, activeAccount, props.currencies)}
                 </div>
                 <div className="subtle" style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                   <span className="mono">
-                    {balanceOnlyUnconverted
-                      ? `Unconverted${props.unifiedBalance.earliestAsOfDate ? ` · since ${props.unifiedBalance.earliestAsOfDate}` : ""}`
-                      : [
-                          !balanceHeadlineUsesNativeFallback && balanceNativeParts.length > 0
-                            ? balanceNativeParts.join(" · ")
-                            : null,
-                          balanceUnconvertedParts.length > 0
-                            ? `+ ${balanceUnconvertedParts.join(" · ")} unconverted`
-                            : null,
-                          props.unifiedBalance.earliestAsOfDate
-                            ? `since ${props.unifiedBalance.earliestAsOfDate}`
-                            : null
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
+                    {balanceRow.isUnanchored
+                      ? `Net ${activeAccount} movements since ${balanceRow.asOfDate} · No ${activeAccount} opening balance`
+                      : `${activeAccount} account · since ${balanceRow.asOfDate}`}
                   </span>
-                  {heroBalanceMinor === null && props.usdToUyuRate === null ? (
-                    <span className="badge badge-neutral">FX unavailable</span>
-                  ) : null}
                 </div>
               </>
             )}
           </div>
 
           <Link
-            href={`/plan-vs-actual?month=${props.month}`}
+            href={`/plan-vs-actual?month=${props.month}&currency=${activeAccount}`}
             className="kpi-card kpi-card-link overview-hero-card"
           >
             <div className="kpi-label">
-              <span>{spentHeading}</span>
+              <span>{spentHeading} · {activeAccount}</span>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 {props.spendingProvisional ? <span className="badge badge-warn">Provisional</span> : null}
                 <span className="subtle">Breakdown →</span>
               </div>
             </div>
             <div className="overview-hero-value">
-              {spentOnlyUnconverted
-                ? spentUnconvertedParts.join(" + ")
-                : heroSpentMinor !== null
-                  ? fmtCurrency(heroSpentMinor, displayCurrency, props.currencies)
-                  : spentNativeParts.join(" + ") || fmtCurrency(0, "UYU", props.currencies)}
+              {fmtCurrency(accountSlice.spentTotalMinor, activeAccount, props.currencies)}
             </div>
             <div className="subtle" style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
               <span className="mono">
-                {spentOnlyUnconverted
-                  ? "Unconverted currency"
-                  : [
-                      !spentHeadlineUsesNativeFallback && spentNativeParts.length > 0
-                        ? spentNativeParts.join(" + ")
-                        : null,
-                      spentUnconvertedParts.length > 0
-                        ? `+ ${spentUnconvertedParts.join(" + ")} unconverted`
-                        : null,
-                      spentNativeParts.length === 0 && spentUnconvertedParts.length === 0
-                        ? `No spending in ${props.monthLabel}`
-                        : null
-                    ]
-                      .filter(Boolean)
-                      .join(" ") || (spentHeadlineUsesNativeFallback ? "FX unavailable" : "")}
+                {accountSlice.movementCount > 0
+                  ? `${accountSlice.movementCount} movement${accountSlice.movementCount === 1 ? "" : "s"}`
+                  : `No ${activeAccount} spending in ${props.monthLabel}`}
               </span>
               {momLabel ? (
                 <span
@@ -432,27 +380,27 @@ export function OverviewWorkspace(props: Props) {
         </div>
       </section>
 
-      {/* Section 2 — Where your money went (Unified UYU / USD Donut + Ranked Categories) */}
+      {/* Section 2 — Where your money went (Native UYU / USD Account Donut + Ranked Categories) */}
       <section className="card" aria-label="Where your money went">
         <div className="card-header" style={{ flexWrap: "wrap", gap: 8 }}>
           <div>
             <h2 className="card-title">Where your money went · {props.monthLabel}</h2>
             <span className="subtle">
-              Click any category to filter movements and isolate its monthly trend
+              Click any category to filter {activeAccount} movements and isolate its monthly trend
             </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            {props.unifiedSpending.uncategorizedOrOtherCount > 0 ? (
+            {accountSlice.uncategorizedOrOtherCount > 0 ? (
               <button
                 type="button"
                 className={`spending-legend-pill ${onlyUncategorized ? "active" : ""}`}
                 onClick={toggleOnlyUncategorized}
               >
                 <span>Other / Uncategorized</span>
-                <span className="badge badge-warn">{props.unifiedSpending.uncategorizedOrOtherCount}</span>
+                <span className="badge badge-warn">{accountSlice.uncategorizedOrOtherCount}</span>
               </button>
             ) : null}
-            {props.geminiConfigured && props.unifiedSpending.uncategorizedOrOtherCount > 0 ? (
+            {props.geminiConfigured && accountSlice.uncategorizedOrOtherCount > 0 ? (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -462,36 +410,30 @@ export function OverviewWorkspace(props: Props) {
                 {isCategorizing ? "Categorizing…" : "Auto-categorize with Gemini"}
               </button>
             ) : null}
-            <span className="mono subtle">{displayCurrency}</span>
+            <span className="mono subtle">{activeAccount}</span>
           </div>
         </div>
 
-        {props.unifiedSpending.categories.length === 0 ? (
+        {accountSlice.categories.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
-            No spending recorded in {props.monthLabel}.
+            No {activeAccount} spending recorded in {props.monthLabel}.
           </p>
-        ) : !props.unifiedSpending.fxAvailable && props.unifiedSpending.hasUsdSpending ? (
-          <div className="alert" role="status">
-            FX rate is currently unavailable, so UYU and USD categories cannot be combined into one total. Use the
-            currency tabs in Spending trends &amp; movements below to inspect UYU and USD separately.
-          </div>
         ) : (
           <div className="spending-split">
-            <UnifiedCategoryDonut
-              overview={props.unifiedSpending}
-              displayCurrency={displayCurrency}
+            <AccountCategoryDonut
+              categories={accountSlice.categories}
+              totalMinor={accountSlice.spentTotalMinor}
+              currency={activeAccount}
               currencies={props.currencies}
               focusedKey={focusedCategoryKey}
               onSelect={toggleCategoryFocus}
             />
             <div className="spending-cat-list">
-              {props.unifiedSpending.categories.map((cat) => {
+              {accountSlice.categories.map((cat) => {
                 const key = catSelectionKey(cat.categoryId);
                 const isFocused = focusedCategoryKey === key;
                 const color = categoryColor(cat.categoryId);
-                const val = showUsd ? cat.usdMinor : cat.uyuMinor;
-                const delta = showUsd ? cat.deltaUsdMinor : cat.deltaUyuMinor;
-                const widthPct = val !== null && val > 0 ? Math.max(2, Math.round((val / maxCategoryVal) * 100)) : 0;
+                const widthPct = cat.amountMinor > 0 ? Math.max(2, Math.round((cat.amountMinor / maxCategoryVal) * 100)) : 0;
 
                 return (
                   <button
@@ -507,9 +449,7 @@ export function OverviewWorkspace(props: Props) {
                         <span className="subtle">({cat.transactionCount})</span>
                       </span>
                       <span className="spending-cat-right mono">
-                        <span>
-                          {val !== null ? fmtCurrency(val, displayCurrency, props.currencies) : "—"}
-                        </span>
+                        <span>{fmtCurrency(cat.amountMinor, activeAccount, props.currencies)}</span>
                         <span className="subtle">{cat.sharePct.toFixed(1)}%</span>
                       </span>
                     </div>
@@ -519,30 +459,25 @@ export function OverviewWorkspace(props: Props) {
                     <div className="spending-cat-meta subtle">
                       <span>
                         vs {props.prevMonthShortLabel}:{" "}
-                        {delta !== null ? (
-                          <span
-                            className="mono"
-                            style={{
-                              color:
-                                delta > 0
-                                  ? "var(--danger)"
-                                  : delta < 0
-                                    ? "var(--ok)"
-                                    : "var(--text-3)"
-                            }}
-                          >
-                            {delta > 0 ? "+" : ""}
-                            {fmtCurrency(delta, displayCurrency, props.currencies)}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
+                        <span
+                          className="mono"
+                          style={{
+                            color:
+                              cat.deltaMinor > 0
+                                ? "var(--danger)"
+                                : cat.deltaMinor < 0
+                                  ? "var(--ok)"
+                                  : "var(--text-3)"
+                          }}
+                        >
+                          {cat.deltaMinor > 0 ? "+" : ""}
+                          {fmtCurrency(cat.deltaMinor, activeAccount, props.currencies)}
+                        </span>
                       </span>
-                      {cat.nativeBreakdown.length > 1 || (cat.nativeBreakdown.length === 1 && cat.nativeBreakdown[0].currency === "USD") ? (
+                      {cat.avgWindowMinor > 0 ? (
                         <span className="mono">
-                          {cat.nativeBreakdown
-                            .map((n) => fmtCurrency(n.amountMinor, n.currency, props.currencies))
-                            .join(" + ")}
+                          {props.spendingReport.monthsCount}m avg{" "}
+                          {fmtCurrency(cat.avgWindowMinor, activeAccount, props.currencies)}
                         </span>
                       ) : null}
                     </div>
@@ -599,16 +534,16 @@ export function OverviewWorkspace(props: Props) {
                 : "Open a currency to see which commitments and movements drove the difference"}
             </span>
           </div>
-          <Link href={`/plan-vs-actual?month=${props.month}`} className="subtle">
+          <Link href={`/plan-vs-actual?month=${props.month}&currency=${activeAccount}`} className="subtle">
             Full comparison →
           </Link>
         </div>
-        {props.planBars.length === 0 ? (
+        {accountPlanBars.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
-            No budgeted commitments or spending in {props.monthLabel}.
+            No budgeted {activeAccount} commitments or spending in {props.monthLabel}.
           </p>
         ) : (
-          props.planBars.map((bar) => (
+          accountPlanBars.map((bar) => (
             <Link
               href={`/plan-vs-actual?month=${props.month}&currency=${bar.currency}`}
               className="bar-row bar-row-btn"
@@ -664,8 +599,8 @@ export function OverviewWorkspace(props: Props) {
         prevMonth={props.prevMonth}
         currencies={props.currencies}
         categories={props.expenseCategories}
-        selectedCurrency={selectedSpendingCurrency}
-        onSelectCurrency={setSelectedSpendingCurrency}
+        selectedCurrency={effectiveSpendingCurrency}
+        onSelectCurrency={handleSelectSpendingCurrency}
         focusedCategoryKey={focusedCategoryKey}
         onFocusCategoryKey={setFocusedCategoryKey}
         geminiConfigured={props.geminiConfigured}
@@ -888,30 +823,26 @@ export function OverviewWorkspace(props: Props) {
   );
 }
 
-function UnifiedCategoryDonut({
-  overview,
-  displayCurrency,
+function AccountCategoryDonut({
+  categories,
+  totalMinor,
+  currency,
   currencies,
   focusedKey,
   onSelect
 }: {
-  overview: UnifiedSpendingOverview;
-  displayCurrency: "UYU" | "USD";
+  categories: SpendingCategorySummary[];
+  totalMinor: number;
+  currency: OverviewAccountCurrency;
   currencies: Currency[];
   focusedKey: string | null;
   onSelect: (categoryId: number | null) => void;
 }) {
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
-  const isUsd = displayCurrency === "USD";
 
   const segments = useMemo(() => {
-    const positive = overview.categories
-      .map((c) => ({
-        ...c,
-        amountMinor: (isUsd ? c.usdMinor : c.uyuMinor) ?? 0
-      }))
-      .filter((c) => c.amountMinor > 0);
+    const positive = categories.filter((c) => c.amountMinor > 0);
     const total = positive.reduce((sum, c) => sum + c.amountMinor, 0);
     if (total <= 0) return [];
     let offset = 0;
@@ -930,15 +861,13 @@ function UnifiedCategoryDonut({
       offset += length;
       return seg;
     });
-  }, [overview.categories, isUsd, circumference]);
+  }, [categories, circumference]);
 
   const focusedSeg = focusedKey ? segments.find((s) => s.key === focusedKey) : null;
-  const totalMinor =
-    (isUsd ? overview.selectedMonthTotalUsdMinor : overview.selectedMonthTotalUyuMinor) ?? 0;
 
   return (
     <div className="spending-donut-wrap">
-      <svg viewBox="0 0 180 180" className="spending-donut-svg" role="img" aria-label="Spending by category donut chart">
+      <svg viewBox="0 0 180 180" className="spending-donut-svg" role="img" aria-label={`${currency} spending by category donut chart`}>
         <circle cx="90" cy="90" r={radius} fill="none" stroke="var(--surface-2)" strokeWidth="22" />
         <g transform="rotate(-90 90 90)">
           {segments.map((seg) => {
@@ -959,17 +888,17 @@ function UnifiedCategoryDonut({
                 onClick={() => onSelect(seg.categoryId)}
               >
                 <title>
-                  {seg.categoryName}: {fmtCurrency(seg.amountMinor, displayCurrency, currencies)} ({seg.sharePct.toFixed(1)}%)
+                  {seg.categoryName}: {fmtCurrency(seg.amountMinor, currency, currencies)} ({seg.sharePct.toFixed(1)}%)
                 </title>
               </circle>
             );
           })}
         </g>
         <text x="90" y="84" textAnchor="middle" className="donut-center-label">
-          {focusedSeg ? focusedSeg.categoryName.slice(0, 14) : "Total spent"}
+          {focusedSeg ? focusedSeg.categoryName.slice(0, 14) : `${currency} spent`}
         </text>
         <text x="90" y="103" textAnchor="middle" className="donut-center-val">
-          {fmtCompact(focusedSeg ? focusedSeg.amountMinor : totalMinor, displayCurrency, currencies)}
+          {fmtCompact(focusedSeg ? focusedSeg.amountMinor : totalMinor, currency, currencies)}
         </text>
       </svg>
     </div>

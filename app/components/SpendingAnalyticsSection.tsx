@@ -72,9 +72,15 @@ export function SpendingAnalyticsSection(props: Props) {
     else setLocalOnlyUncat(next);
   };
 
-  const availableCurrencies = props.report.reports.map((r) => r.currency);
+  const availableCurrencies = useMemo(() => {
+    const ordered: string[] = ["UYU", "USD"];
+    for (const r of props.report.reports) {
+      if (!ordered.includes(r.currency)) ordered.push(r.currency);
+    }
+    return ordered;
+  }, [props.report.reports]);
   const activeReport: CurrencySpendingReport | null =
-    props.report.reports.find((r) => r.currency === props.selectedCurrency) ?? props.report.reports[0] ?? null;
+    props.report.reports.find((r) => r.currency === props.selectedCurrency) ?? null;
 
   const focusedCategory = useMemo(() => {
     if (!props.focusedCategoryKey) return null;
@@ -173,13 +179,13 @@ export function SpendingAnalyticsSection(props: Props) {
           ) : null}
           <div className="tab-bar" role="group" aria-label="Analytics time window">
             <Link
-              href={`/?month=${props.report.month}&range=6&currency=${activeReport?.currency ?? props.selectedCurrency}#spending-breakdown`}
+              href={`/?month=${props.report.month}&range=6&currency=${props.selectedCurrency}#spending-breakdown`}
               className={`tab-btn ${rangeParam === 6 ? "active" : ""}`}
             >
               6m
             </Link>
             <Link
-              href={`/?month=${props.report.month}&range=12&currency=${activeReport?.currency ?? props.selectedCurrency}#spending-breakdown`}
+              href={`/?month=${props.report.month}&range=12&currency=${props.selectedCurrency}#spending-breakdown`}
               className={`tab-btn ${rangeParam === 12 ? "active" : ""}`}
             >
               12m
@@ -192,8 +198,8 @@ export function SpendingAnalyticsSection(props: Props) {
                   key={code}
                   type="button"
                   role="tab"
-                  aria-selected={activeReport?.currency === code}
-                  className={`tab-btn ${activeReport?.currency === code ? "active" : ""}`}
+                  aria-selected={props.selectedCurrency === code}
+                  className={`tab-btn ${props.selectedCurrency === code ? "active" : ""}`}
                   onClick={() => handleCurrencyChange(code)}
                 >
                   {code}
@@ -232,7 +238,7 @@ export function SpendingAnalyticsSection(props: Props) {
       {!activeReport ? (
         <div className="card">
           <p className="muted" style={{ margin: 0 }}>
-            No observed spending recorded in this {props.report.monthsCount}-month window yet.
+            No observed {props.selectedCurrency} spending recorded in this {props.report.monthsCount}-month window yet.
           </p>
         </div>
       ) : (
