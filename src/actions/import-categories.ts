@@ -83,7 +83,9 @@ export async function categorizeItauWithGeminiAction(input?: {
       console.error(`[gemini-categorize] code=${error.code}${statusPart} ${error.message}`);
       const errorCodeMap: Record<GeminiRequestError["code"], FormErrorCode> = {
         auth: "gemini-auth-failed",
+        model_not_found: "gemini-model-unavailable",
         rate_limited: "gemini-rate-limited",
+        unavailable: "gemini-unavailable",
         timeout: "gemini-timeout",
         invalid_response: "gemini-invalid-response",
         network: "gemini-categorize-failed",

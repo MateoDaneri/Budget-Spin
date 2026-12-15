@@ -86,7 +86,7 @@ describe("sanitizeMerchantForClassifier & env validation", () => {
     expect(() => readGeminiConfigFromEnv({ GEMINI_API_KEY: "k", GEMINI_MIN_CONFIDENCE: "abc" })).toThrow(GeminiConfigError);
     expect(readGeminiConfigFromEnv({ GEMINI_API_KEY: "k" })).toEqual({
       apiKey: "k",
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       minConfidence: 0.75
     });
   });
@@ -184,7 +184,7 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     };
 
     const res = await classifyMerchantsWithGemini({
-      config: { apiKey: "secret-test-key", model: "gemini-2.5-flash", minConfidence: 0.75 },
+      config: { apiKey: "secret-test-key", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
       merchants: [{ id: 1, merchant: "DEVOTO EXPRESS" }],
       categories: [
         { id: 1, name: "Groceries" },
@@ -203,11 +203,20 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     expect(parsedBody.tools).toBeUndefined();
     expect(parsedBody.generationConfig.temperature).toBe(0);
     expect(parsedBody.generationConfig.maxOutputTokens).toBe(4096);
-    expect(parsedBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+    // Gemini 3.5 Flash-Lite rejects thinkingBudget: 0 (HTTP 400 INVALID_ARGUMENT), so thinkingConfig must stay unset:
+    expect(parsedBody.generationConfig.thinkingConfig).toBeUndefined();
     expect(parsedBody.generationConfig.responseSchema.items.properties.categoryName.enum).toEqual([
       "Groceries",
       "Other"
     ]);
+
+    // Legacy gemini-2.5-flash still disables thinking to prevent MAX_TOKENS truncation:
+    const flash25Body = buildGeminiRequestBody({
+      merchants: [{ id: 1, merchant: "DEVOTO" }],
+      allowedCategoryNames: ["Groceries", "Other"],
+      model: "gemini-2.5-flash"
+    });
+    expect(flash25Body.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
 
     // Non-flash models (e.g. gemini-2.5-pro) must NOT send thinkingBudget: 0:
     const proBody = buildGeminiRequestBody({
@@ -245,22 +254,77 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     const authFailFetch: typeof fetch = async () => new Response("{}", { status: 403 });
     await expect(
       classifyMerchantsWithGemini({
-        config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+        config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
         merchants: [{ id: 1, merchant: "DEVOTO" }],
         categories: [{ id: 1, name: "Groceries" }],
         fetcher: authFailFetch
       })
     ).rejects.toMatchObject({ name: "GeminiRequestError", code: "auth", httpStatus: 403 });
 
-    const rateLimitFetch: typeof fetch = async () => new Response("{}", { status: 429 });
+    const notFoundFetch: typeof fetch = async () => new Response("{}", { status: 404 });
     await expect(
       classifyMerchantsWithGemini({
         config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
         merchants: [{ id: 1, merchant: "DEVOTO" }],
         categories: [{ id: 1, name: "Groceries" }],
+        fetcher: notFoundFetch
+      })
+    ).rejects.toMatchObject({ name: "GeminiRequestError", code: "model_not_found", httpStatus: 404 });
+
+    const rateLimitFetch: typeof fetch = async () => new Response("{}", { status: 429 });
+    await expect(
+      classifyMerchantsWithGemini({
+        config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
+        merchants: [{ id: 1, merchant: "DEVOTO" }],
+        categories: [{ id: 1, name: "Groceries" }],
         fetcher: rateLimitFetch
       })
     ).rejects.toMatchObject({ name: "GeminiRequestError", code: "rate_limited", httpStatus: 429 });
+
+    let transientAttempts = 0;
+    const transient503Fetch: typeof fetch = async () => {
+      transientAttempts += 1;
+      if (transientAttempts === 1) {
+        return new Response("{}", { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify([{ merchantId: 1, categoryName: "Groceries", confidence: 0.91 }]) }]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+    const recovered = await classifyMerchantsWithGemini({
+      config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
+      merchants: [{ id: 1, merchant: "DEVOTO" }],
+      categories: [{ id: 1, name: "Groceries" }],
+      fetcher: transient503Fetch,
+      retryDelayMs: 0
+    });
+    expect(transientAttempts).toBe(2);
+    expect(recovered.accepted).toHaveLength(1);
+
+    let persistentAttempts = 0;
+    const persistent503Fetch: typeof fetch = async () => {
+      persistentAttempts += 1;
+      return new Response("{}", { status: 503 });
+    };
+    await expect(
+      classifyMerchantsWithGemini({
+        config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
+        merchants: [{ id: 1, merchant: "DEVOTO" }],
+        categories: [{ id: 1, name: "Groceries" }],
+        fetcher: persistent503Fetch,
+        retryDelayMs: 0
+      })
+    ).rejects.toMatchObject({ name: "GeminiRequestError", code: "unavailable", httpStatus: 503 });
+    expect(persistentAttempts).toBe(2);
 
     const timeoutFetch: typeof fetch = async () => {
       const err = new Error("timed out");
@@ -269,7 +333,7 @@ describe("classifyMerchantsWithGemini & end-to-end Itaú trust boundary", () => 
     };
     await expect(
       classifyMerchantsWithGemini({
-        config: { apiKey: "k", model: "gemini-2.5-flash", minConfidence: 0.75 },
+        config: { apiKey: "k", model: "gemini-3.5-flash-lite", minConfidence: 0.75 },
         merchants: [{ id: 1, merchant: "DEVOTO" }],
         categories: [{ id: 1, name: "Groceries" }],
         fetcher: timeoutFetch

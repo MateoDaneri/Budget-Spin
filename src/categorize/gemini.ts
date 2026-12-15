@@ -12,19 +12,22 @@
  *   confidence score is verified against the submitted batch and active category allowlist.
  */
 
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_MIN_CONFIDENCE = 0.75;
 export const MAX_MERCHANTS_PER_BATCH = 20;
 export const MAX_MERCHANT_CHARS = 60;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_OUTPUT_TOKENS = 4096;
 const REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_RETRY_DELAY_MS = 800;
 const VALID_MODEL_RE = /^gemini-[0-9a-z.-]{1,40}$/;
 const FLASH_THINKING_MODEL_RE = /^gemini-2\.5-flash(?:$|-)/;
 
 export type GeminiFailureCode =
   | "auth"
+  | "model_not_found"
   | "rate_limited"
+  | "unavailable"
   | "timeout"
   | "invalid_response"
   | "network"
@@ -316,6 +319,7 @@ export async function classifyMerchantsWithGemini(input: {
   merchants: readonly GeminiMerchantCandidate[];
   categories: ReadonlyArray<{ id: number; name: string }>;
   fetcher?: typeof fetch;
+  retryDelayMs?: number;
 }): Promise<{ accepted: GeminiClassification[]; skipped: number }> {
   if (input.merchants.length === 0) {
     return { accepted: [], skipped: 0 };
@@ -344,31 +348,53 @@ export async function classifyMerchantsWithGemini(input: {
   });
 
   const fetchImpl = input.fetcher ?? fetch;
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": input.config.apiKey
-      },
-      body: JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    });
-  } catch (error) {
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new GeminiRequestError("Gemini categorization timed out.", "timeout");
+  const serializedBody = JSON.stringify(body);
+  const retryDelayMs = input.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+
+  const sendOnce = async (): Promise<Response> => {
+    try {
+      return await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": input.config.apiKey
+        },
+        body: serializedBody,
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new GeminiRequestError("Gemini categorization timed out.", "timeout");
+      }
+      throw new GeminiRequestError("Could not reach Gemini categorization service.", "network");
     }
-    throw new GeminiRequestError("Could not reach Gemini categorization service.", "network");
+  };
+
+  let response = await sendOnce();
+  if (response.status === 503) {
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+    response = await sendOnce();
   }
 
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
       throw new GeminiRequestError(`Gemini authentication failed (${response.status}).`, "auth", response.status);
     }
+    if (response.status === 404) {
+      throw new GeminiRequestError(
+        `Gemini model "${input.config.model}" is unavailable (404).`,
+        "model_not_found",
+        404
+      );
+    }
     if (response.status === 429) {
       throw new GeminiRequestError("Gemini rate limit exceeded (429).", "rate_limited", 429);
+    }
+    if (response.status === 503) {
+      throw new GeminiRequestError("Gemini service temporarily unavailable (503).", "unavailable", 503);
     }
     throw new GeminiRequestError(
       `Gemini categorization request failed (${response.status}).`,
