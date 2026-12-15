@@ -41,7 +41,7 @@ import { addMonths, currentMonthKey, dateOnly, formatMonthLabel, trailingMonths 
 import { formatDisplayMoneyFromBase, getDisplayMoneyContext } from "@/src/finance/display-money";
 import { calculateMonthMetrics } from "@/src/finance/metrics";
 import { formatMoney } from "@/src/finance/money";
-import { buildPlanVsActualBreakdowns } from "@/src/finance/plan-vs-actual-breakdown";
+import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
 import { buildMonthlySpendingReport } from "@/src/finance/spending-analytics";
 import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
 
@@ -143,6 +143,13 @@ export default async function DashboardPage({ searchParams }: Props) {
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
   const cardStatements = listCardStatements();
+  const cardCycleWindow = resolveCardBillingCycle(month, cardStatements);
+  const prevMonthActual = cardCycleWindow.needsPrevMonth
+    ? calculateActualMonth(addMonths(month, -1), transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
+    : undefined;
+  const nextMonthActual = cardCycleWindow.needsNextMonth
+    ? calculateActualMonth(addMonths(month, 1), transactions, shared, minorUnits, exclusions, confirmations, linkedTransferIds)
+    : undefined;
   const commitmentRows = commitmentsForMonth({
     month,
     today,
@@ -219,11 +226,21 @@ export default async function DashboardPage({ searchParams }: Props) {
     cardBilledIds,
     commitmentRows,
     actual,
+    prevMonthActual,
+    nextMonthActual,
     transactions,
     shared,
     categories: allExpenseCategories.map((c) => ({ id: c.id, name: c.name })),
     cardStatements
   });
+
+  const cardCycleLabel =
+    cardCycleWindow.isCycleAligned && cardCycleWindow.isClosed && cardCycleWindow.closedOn
+      ? `Card cycle ${cardCycleWindow.startDate.slice(5)} – ${cardCycleWindow.endDate.slice(5)} · closed ${cardCycleWindow.closedOn}`
+      : cardCycleWindow.isCycleAligned && cardCycleWindow.lastClosedOn
+        ? `Card cycle ${cardCycleWindow.startDate.slice(5)} – open · last closed ${cardCycleWindow.lastClosedOn}`
+        : null;
+  const cardClosedOn = cardCycleWindow.closedOn ?? cardCycleWindow.lastClosedOn;
 
   const planBars: OverviewPlanBar[] = planBreakdowns.map((b) => ({
     currency: b.currency,
@@ -333,6 +350,7 @@ export default async function DashboardPage({ searchParams }: Props) {
       currencyCards={currencyCards}
       attention={attention}
       planBars={planBars}
+      cardCycleLabel={cardCycleLabel}
       spendingReport={spendingReport}
       currencies={currencies}
       expenseCategories={expenseCategories}
@@ -362,6 +380,7 @@ export default async function DashboardPage({ searchParams }: Props) {
         obligationsOverdue: manualRows.filter((r) => r.status === "overdue").length,
         visaStatementsCount: statements.length,
         visaSummary,
+        cardClosedOn,
         autoCharged: autoRows.filter((r) => r.observedTransactions.length > 0).length,
         autoTotal: autoRows.length,
         autoPriceChanged: autoRows.filter((r) => r.status === "price_changed").length,

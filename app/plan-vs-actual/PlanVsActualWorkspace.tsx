@@ -25,13 +25,13 @@ type Props = {
   initialBucketId: string | null;
   initialCategoryKey: string | null;
   initialDay: string | null;
-  initialMethod: "all" | "statement" | "credit" | "debit" | "transfer" | "splitwise";
+  initialMethod: "all" | "credit" | "debit" | "transfer" | "splitwise";
   currencies: Currency[];
   categories: CategoryOption[];
   breakdowns: PlanVsActualCurrencyBreakdown[];
 };
 
-type MethodFilter = "all" | "statement" | "credit" | "debit" | "transfer" | "splitwise";
+type MethodFilter = "all" | "credit" | "debit" | "transfer" | "splitwise";
 type SortMode = "largest" | "newest";
 
 function fmt(amountMinor: number, code: string, currencies: Currency[]): string {
@@ -59,18 +59,13 @@ function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; classN
     return { label: md ? `Not in plan · Paid ${md}` : "Not in plan", className: "badge-warn" };
   }
   if (bucket.kind === "card_pool") {
-    const md = shortMonthDay(bucket.paidAt);
-    if (bucket.usesStatementBasis) {
-      if (bucket.isPaid) {
-        return bucket.deltaMinor > 0
-          ? { label: md ? `Over · Paid ${md}` : "Over · Paid", className: "badge-danger" }
-          : { label: md ? `Paid ${md}` : "Paid", className: "badge-ok" };
-      }
-      if (bucket.deltaMinor > 0) return { label: "Statement over plan", className: "badge-danger" };
-      return { label: "Statement due", className: "badge-warn" };
-    }
     if (bucket.deltaMinor > 0) return { label: "Over estimate", className: "badge-danger" };
-    if (bucket.isPaid) return { label: "Statement paid", className: "badge-ok" };
+    if (bucket.cardCycle?.isClosed && bucket.cardCycle.closedOn) {
+      return { label: `Closed ${shortMonthDay(bucket.cardCycle.closedOn)}`, className: "badge-ok" };
+    }
+    if (bucket.cardCycle?.lastClosedOn) {
+      return { label: "Open cycle", className: "badge-ok" };
+    }
     return { label: "Within estimate", className: "badge-ok" };
   }
   if (bucket.kind === "budget_only") {
@@ -91,8 +86,7 @@ function bucketStatusBadge(bucket: PlanBreakdownBucket): { label: string; classN
   return { label: "Pending", className: "badge-neutral" };
 }
 
-function methodLabel(method: "statement" | "credit" | "debit" | "transfer" | "splitwise" | null): string | null {
-  if (method === "statement") return "Statement";
+function methodLabel(method: "credit" | "debit" | "transfer" | "splitwise" | null): string | null {
   if (method === "credit") return "Credit";
   if (method === "debit") return "Debit";
   if (method === "transfer") return "Transfer";
@@ -178,43 +172,6 @@ export function PlanVsActualWorkspace(props: Props) {
     [filteredMovements]
   );
 
-  const filteredAccruingMovements = useMemo(() => {
-    if (!active || active.accruingCardMovements.length === 0) return [];
-    if (selectedBucket && selectedBucket.id !== "card") return [];
-    const normalizedQuery = query.trim().toLowerCase();
-    const list = active.accruingCardMovements.filter((m) => {
-      if (selectedCategoryKey) {
-        if (selectedCategoryKey === "uncat") {
-          if (m.categoryId !== null && m.categoryName.trim().toLowerCase() !== "other") return false;
-        } else if (String(m.categoryId ?? "") !== selectedCategoryKey) {
-          return false;
-        }
-      }
-      if (selectedDay && m.date !== selectedDay) return false;
-      if (normalizedQuery) {
-        const hay = `${m.description} ${m.categoryName} ${m.bucketLabel}`.toLowerCase();
-        if (!hay.includes(normalizedQuery)) return false;
-      }
-      return true;
-    });
-    if (sortMode === "largest") {
-      return [...list].sort(
-        (a, b) => Math.abs(b.amountMinor) - Math.abs(a.amountMinor) || b.date.localeCompare(a.date)
-      );
-    }
-    return list;
-  }, [active, selectedBucket, selectedCategoryKey, selectedDay, sortMode, query]);
-
-  const filteredAccruingSumMinor = useMemo(
-    () => filteredAccruingMovements.reduce((sum, m) => sum + m.amountMinor, 0),
-    [filteredAccruingMovements]
-  );
-
-  const hasStatementMovement = useMemo(
-    () => Boolean(active?.movements.some((m) => m.paymentMethod === "statement")),
-    [active]
-  );
-
   const pctOfPlan =
     active && active.hasPlan && active.plannedTotalMinor > 0
       ? Math.round((active.observedTotalMinor / active.plannedTotalMinor) * 100)
@@ -244,7 +201,11 @@ export function PlanVsActualWorkspace(props: Props) {
           </Link>
           <h1 className="ws-title">Plan vs Observed · {props.monthLabel}</h1>
           <p className="ws-subtitle">
-            Exact reconciliation between planned commitments and observed spending
+            {active?.cardCycle?.isCycleAligned
+              ? active.cardCycle.isClosed && active.cardCycle.closedOn
+                ? `Card cycle ${active.cardCycle.startDate.slice(5)} – ${active.cardCycle.endDate.slice(5)} (closed ${active.cardCycle.closedOn}) · non-card movements on calendar month`
+                : `Card cycle ${active.cardCycle.startDate.slice(5)} – open (last closed ${active.cardCycle.lastClosedOn}) · non-card movements on calendar month`
+              : "Exact reconciliation between planned commitments and observed spending"}
           </p>
         </div>
         <div className="ws-actions">
@@ -487,23 +448,39 @@ export function PlanVsActualWorkspace(props: Props) {
                               ? " · Marked paid without a linked transaction"
                               : ""}
                           </div>
-                          {bucket.subItems.length > 0 || bucket.accruingCardCount > 0 ? (
+                          {bucket.subItems.length > 0 || bucket.cardCycle?.isCycleAligned ? (
                             <div className="pva-subitems">
-                              {bucket.usesStatementBasis && bucket.accruingCardCount > 0 ? (
-                                <a
-                                  href="#accruing-card-section"
+                              {bucket.cardCycle?.isClosed && bucket.cardCycle.closedOn ? (
+                                <Link
+                                  href={`/commitments?tab=due&month=${bucket.cardCycle.statementDueDate?.slice(0, 7) ?? props.month}#visa-statements-title`}
                                   className="pva-subchip"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedBucketId("card");
-                                  }}
-                                  title="Current-month credit card purchases billed on next month's statement (not double-counted in Observed)"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Printed Visa statement total for this closed cycle (informational comparison)"
                                 >
-                                  <span>Accruing for next statement</span>
+                                  <span>Closed {bucket.cardCycle.closedOn}</span>
+                                  {bucket.cardCycle.statementTotalMinor !== null ? (
+                                    <span className="mono">
+                                      Statement {fmt(bucket.cardCycle.statementTotalMinor, active.currency, props.currencies)}
+                                      {bucket.cardCycle.statementDueDate
+                                        ? ` (due ${shortMonthDay(bucket.cardCycle.statementDueDate)})`
+                                        : ""}
+                                    </span>
+                                  ) : null}
+                                </Link>
+                              ) : bucket.cardCycle?.lastClosedOn ? (
+                                <Link
+                                  href={`/plan-vs-actual?month=${bucket.cardCycle.previousCycleMonth}&currency=${active.currency}&bucket=card`}
+                                  className="pva-subchip"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Open the previously closed card cycle"
+                                >
+                                  <span>Last closed {bucket.cardCycle.lastClosedOn}</span>
                                   <span className="mono">
-                                    {fmt(bucket.accruingCardMinor, active.currency, props.currencies)} ({bucket.accruingCardCount})
+                                    {bucket.cardCycle.previousStatementTotalMinor !== null
+                                      ? `${fmt(bucket.cardCycle.previousStatementTotalMinor, active.currency, props.currencies)} · prev cycle →`
+                                      : "View prev cycle →"}
                                   </span>
-                                </a>
+                                </Link>
                               ) : null}
                               {bucket.subItems.map((sub) => (
                                 <Link
@@ -614,12 +591,11 @@ export function PlanVsActualWorkspace(props: Props) {
                   {(
                     [
                       ["all", "All"],
-                      ...(hasStatementMovement ? ([["statement", "Statement"]] as const) : []),
                       ["credit", "Credit"],
                       ["debit", "Debit"],
                       ["transfer", "Transfer"],
                       ["splitwise", "Splitwise"]
-                    ] as ReadonlyArray<readonly [MethodFilter, string]>
+                    ] as const
                   ).map(([key, label]) => (
                     <button
                       key={key}
@@ -710,11 +686,9 @@ export function PlanVsActualWorkspace(props: Props) {
                       <div className="list-row-main">
                         <Link
                           href={
-                            m.source === "statement"
-                              ? `/commitments?tab=due&month=${props.month}#visa-statements-title`
-                              : m.source === "splitwise"
-                                ? `/transactions?tab=splitwise&month=${props.month}`
-                                : `/transactions?q=${encodeURIComponent(m.description)}`
+                            m.source === "splitwise"
+                              ? `/transactions?tab=splitwise&month=${props.month}`
+                              : `/transactions?q=${encodeURIComponent(m.description)}`
                           }
                           className="list-row-title"
                         >
@@ -741,21 +715,12 @@ export function PlanVsActualWorkspace(props: Props) {
                         </div>
                       </div>
                       <div className="list-row-right">
-                        {m.source !== "statement" ? (
-                          <CategoryPill
-                            source={m.source}
-                            id={m.refId}
-                            categoryId={m.categoryId}
-                            categories={props.categories}
-                          />
-                        ) : (
-                          <Link
-                            href={`/commitments?tab=due&month=${props.month}#visa-statements-title`}
-                            className="badge badge-neutral"
-                          >
-                            Visa statement →
-                          </Link>
-                        )}
+                        <CategoryPill
+                          source={m.source}
+                          id={m.refId}
+                          categoryId={m.categoryId}
+                          categories={props.categories}
+                        />
                         <span
                           className="list-row-amount"
                           style={{ color: m.amountMinor < 0 ? "var(--ok)" : "var(--text)" }}
@@ -769,78 +734,6 @@ export function PlanVsActualWorkspace(props: Props) {
               </div>
             )}
           </section>
-
-          {/* Current-month credit card purchases accruing toward next statement (informational, never double-counted) */}
-          {active.accruingCardMovements.length > 0 && (!selectedBucket || selectedBucket.id === "card") ? (
-            <section
-              id="accruing-card-section"
-              className="card"
-              aria-label="Credit card purchases accruing for next statement"
-            >
-              <div className="card-header" style={{ flexWrap: "wrap", gap: 10 }}>
-                <div>
-                  <h2 className="card-title">
-                    Accruing for next statement ({filteredAccruingMovements.length})
-                  </h2>
-                  <span className="subtle">
-                    <span className="mono">
-                      {fmt(filteredAccruingSumMinor, active.currency, props.currencies)}
-                    </span>{" "}
-                    in {props.monthLabel} credit card purchases · billed on next month&apos;s Visa statement
-                    (not double-counted in Observed above)
-                  </span>
-                </div>
-                <span className="badge badge-neutral">Next cycle</span>
-              </div>
-
-              {filteredAccruingMovements.length === 0 ? (
-                <p className="muted" style={{ margin: 0 }}>
-                  No accruing credit card purchases match the current filter.
-                </p>
-              ) : (
-                <div className="list-group">
-                  {filteredAccruingMovements.map((m) => (
-                    <div key={m.key} className="list-row" style={{ cursor: "default" }}>
-                      <div className="list-row-main">
-                        <Link
-                          href={`/transactions?q=${encodeURIComponent(m.description)}`}
-                          className="list-row-title"
-                        >
-                          {m.description}
-                        </Link>
-                        <div className="list-row-meta">
-                          <span className="mono">{m.date}</span>
-                          <span className="badge badge-neutral">Credit</span>
-                          {m.isRefund ? <span className="badge badge-ok">Refund</span> : null}
-                          {m.isPaired && m.pairPaidMinor !== null ? (
-                            <span>
-                              · Your share (paid {fmt(m.pairPaidMinor, active.currency, props.currencies)})
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="list-row-right">
-                        {m.source !== "statement" ? (
-                          <CategoryPill
-                            source={m.source}
-                            id={m.refId}
-                            categoryId={m.categoryId}
-                            categories={props.categories}
-                          />
-                        ) : null}
-                        <span
-                          className="list-row-amount"
-                          style={{ color: m.amountMinor < 0 ? "var(--ok)" : "var(--text)" }}
-                        >
-                          {fmt(m.amountMinor, active.currency, props.currencies)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          ) : null}
         </>
       )}
     </div>

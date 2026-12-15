@@ -22,7 +22,7 @@ import {
   detectCardBilledCommitmentIds
 } from "@/src/finance/commitments";
 import { addMonths, currentMonthKey, dateOnly, formatMonthLabel } from "@/src/finance/dates";
-import { buildPlanVsActualBreakdowns } from "@/src/finance/plan-vs-actual-breakdown";
+import { buildPlanVsActualBreakdowns, resolveCardBillingCycle } from "@/src/finance/plan-vs-actual-breakdown";
 import { listPairConfirmations, listPairExclusions, listSplitwiseImports } from "@/src/splitwise/store";
 
 export const dynamic = "force-dynamic";
@@ -78,6 +78,29 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
   const categorySpend = categorySpendFromContributions(actual, transactions, shared);
   const cardPaidDates = listCardPayments(month);
   const cardStatements = listCardStatements();
+  const cardCycleWindow = resolveCardBillingCycle(month, cardStatements);
+  const prevMonthActual = cardCycleWindow.needsPrevMonth
+    ? calculateActualMonth(
+        addMonths(month, -1),
+        transactions,
+        shared,
+        minorUnits,
+        exclusions,
+        confirmations,
+        linkedTransferIds
+      )
+    : undefined;
+  const nextMonthActual = cardCycleWindow.needsNextMonth
+    ? calculateActualMonth(
+        addMonths(month, 1),
+        transactions,
+        shared,
+        minorUnits,
+        exclusions,
+        confirmations,
+        linkedTransferIds
+      )
+    : undefined;
   const commitmentRows = commitmentsForMonth({
     month,
     today,
@@ -97,6 +120,8 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     cardBilledIds,
     commitmentRows,
     actual,
+    prevMonthActual,
+    nextMonthActual,
     transactions,
     shared,
     categories: allExpenseCategories.map((c) => ({ id: c.id, name: c.name })),
@@ -121,10 +146,10 @@ export default async function PlanVsActualPage({ searchParams }: Props) {
     typeof params.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.day) && params.day.startsWith(month)
       ? params.day
       : null;
-  const validMethods = new Set(["statement", "credit", "debit", "transfer", "splitwise"]);
+  const validMethods = new Set(["credit", "debit", "transfer", "splitwise"]);
   const initialMethod =
     typeof params.method === "string" && validMethods.has(params.method)
-      ? (params.method as "statement" | "credit" | "debit" | "transfer" | "splitwise")
+      ? (params.method as "credit" | "debit" | "transfer" | "splitwise")
       : "all";
 
   return (
