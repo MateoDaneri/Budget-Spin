@@ -8,12 +8,19 @@ import { AlertIcon, SearchIcon } from "@/app/components/ui/Icons";
 import { SplitWorkspace } from "@/app/components/ui/SplitWorkspace";
 import { useToast } from "@/app/components/ui/ToastProvider";
 import { createCommitmentFromTransactionAction } from "@/src/actions/commitments";
-import { formErrorMessage } from "@/src/actions/error-codes";
+import {
+  RECONCILIATION_ERROR_MESSAGES,
+  formErrorMessage,
+  reconciliationErrorMessage
+} from "@/src/actions/error-codes";
 import { setCategoryInlineAction } from "@/src/actions/import-categories";
 import {
   confirmPairInlineAction,
+  confirmSettlementLinkInlineAction,
+  excludeSettlementLinkInlineAction,
   setPairExclusionInlineAction,
-  undoPairConfirmationInlineAction
+  undoPairConfirmationInlineAction,
+  undoSettlementLinkInlineAction
 } from "@/src/actions/reconciliation";
 import {
   deleteContactInlineAction,
@@ -23,17 +30,57 @@ import {
 import type { Contact, Currency, Transaction } from "@/src/db/repository";
 import type { BudgetRole, PaymentMode } from "@/src/finance/commitments";
 import { formatMoney } from "@/src/finance/money";
+import type { SettlementMatchKind } from "@/src/finance/splitwise-settlements";
 import type { SplitwiseBalance } from "@/src/splitwise/client";
 import type { SavedSplitwiseExpense } from "@/src/splitwise/store";
 
 export type ActivityTab = "bank" | "splitwise";
 export type BankFilter = "all" | "untracked" | "tracked" | "receipts" | "transfers" | "unverified";
 
+export type ActivitySettlementLink = {
+  bankId: number;
+  splitwiseId: number;
+  counterpartyId: number | null;
+  kind: SettlementMatchKind;
+  recipientName: string | null;
+  contactMapped: boolean;
+  currency: string;
+  splitwiseFormatted: string;
+  transferFormatted: string;
+  deltaMinor: number;
+  deltaFormatted: string | null;
+  bankDate: string;
+  splitwiseDate: string;
+  counterpartyBank: string | null;
+  counterpartyLast4: string | null;
+  splitwiseDescription: string;
+};
+
+export type ActivityExcludedSettlement = {
+  bankId: number;
+  splitwiseId: number;
+  bankDescription: string;
+  splitwiseDescription: string;
+  bankDate: string;
+  splitwiseDate: string;
+  amountFormatted: string;
+};
+
+export type ActivityStaleSettlement = {
+  bankId: number;
+  splitwiseId: number;
+  bankDescription: string;
+  splitwiseDescription: string;
+  bankDate: string;
+  amountFormatted: string;
+};
+
 export type ActivityTransactionRow = {
   txn: Transaction;
   amountFormatted: string;
   contact: Contact | null;
   tracked: { commitmentId: number; name: string; mode: PaymentMode } | null;
+  settlement: ActivitySettlementLink | null;
 };
 
 export type ActivityPairSuggestion = {
@@ -84,9 +131,25 @@ type Props = {
   suggestions: ActivityPairSuggestion[];
   confirmedPairs: ActivityConfirmedPair[];
   rejectedPairs: ActivityRejectedPair[];
+  settlementLinks: ActivitySettlementLink[];
+  staleSettlementLinks: ActivityStaleSettlement[];
+  excludedSettlements: ActivityExcludedSettlement[];
   splitwiseHistorySlot: ReactNode;
   errorBanner: string | null;
 };
+
+function settlementStatusLabel(kind: SettlementMatchKind): string {
+  if (kind === "confirmed") return "Confirmed";
+  if (kind === "auto-mapped") return "Auto (mapped)";
+  return "Auto (unmapped)";
+}
+
+function settlementActionError(errorCode: string, fallback: string): string {
+  if (Object.hasOwn(RECONCILIATION_ERROR_MESSAGES, errorCode)) {
+    return reconciliationErrorMessage(errorCode) ?? fallback;
+  }
+  return formErrorMessage(errorCode) ?? fallback;
+}
 
 export function ActivityWorkspace(props: Props) {
   const router = useRouter();
@@ -110,7 +173,8 @@ export function ActivityWorkspace(props: Props) {
       q &&
       !t.description.toLowerCase().includes(q) &&
       !(row.contact?.name.toLowerCase().includes(q) ?? false) &&
-      !(row.tracked?.name.toLowerCase().includes(q) ?? false)
+      !(row.tracked?.name.toLowerCase().includes(q) ?? false) &&
+      !(row.settlement?.recipientName?.toLowerCase().includes(q) ?? false)
     ) {
       return false;
     }
@@ -172,6 +236,32 @@ export function ActivityWorkspace(props: Props) {
       notify("Matching allowed again");
     });
   }
+
+  function handleAllowSettlementAgain(bankId: number, splitwiseId: number) {
+    startTransition(async () => {
+      const res = await excludeSettlementLinkInlineAction({ bankId, splitwiseId, excluded: false });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not restore settlement matching."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement matching allowed again");
+    });
+  }
+
+  function handleUndoStaleSettlement(bankId: number, splitwiseId: number) {
+    startTransition(async () => {
+      const res = await undoSettlementLinkInlineAction({ bankId, splitwiseId });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not unlink settlement."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Stale settlement unlinked");
+    });
+  }
+
+  const settlementBySplitwiseId = new Map(props.settlementLinks.map((s) => [s.splitwiseId, s]));
 
   const center = (
     <>
@@ -280,7 +370,11 @@ export function ActivityWorkspace(props: Props) {
                   >
                     <div className="list-row-main">
                       <div className="list-row-title">
-                        {row.contact ? `${row.contact.name} · ` : ""}
+                        {row.contact
+                          ? `${row.contact.name} · `
+                          : row.settlement
+                            ? `${row.settlement.recipientName ?? "Anonymous"} · `
+                            : ""}
                         {t.description}
                       </div>
                       <div className="list-row-meta">
@@ -290,6 +384,16 @@ export function ActivityWorkspace(props: Props) {
                         ) : null}
                         {t.isRefund ? <span className="badge badge-ok">Refund</span> : null}
                         {isDiscarded ? <span className="badge badge-neutral">Discarded</span> : null}
+                        {row.settlement ? (
+                          <>
+                            <span className="badge badge-purple">
+                              Splitwise · {row.settlement.recipientName ?? "Anonymous"}
+                            </span>
+                            {row.settlement.deltaFormatted ? (
+                              <span className="badge badge-neutral mono">{row.settlement.deltaFormatted}</span>
+                            ) : null}
+                          </>
+                        ) : null}
                         {row.tracked ? (
                           <span className="badge badge-accent">
                             {row.tracked.mode === "manual" ? "Obligation" : "Auto"}: {row.tracked.name}
@@ -475,6 +579,82 @@ export function ActivityWorkspace(props: Props) {
             </section>
           ) : null}
 
+          {/* Settlement Transfers */}
+          {props.settlementLinks.length > 0 || props.staleSettlementLinks.length > 0 ? (
+            <section className="card">
+              <div className="card-header">
+                <h2 className="card-title">
+                  Settlement transfers ({props.settlementLinks.length + props.staleSettlementLinks.length})
+                </h2>
+                <span className="subtle">Outgoing Splitwise payments matched to bank transfers</span>
+              </div>
+              <div className="list-group">
+                {props.staleSettlementLinks.map((stale) => (
+                  <div
+                    key={`stale-${stale.bankId}-${stale.splitwiseId}`}
+                    className="list-row"
+                    style={{ cursor: "default", flexWrap: "wrap", gap: 8 }}
+                  >
+                    <div className="list-row-main">
+                      <div className="list-row-title">
+                        {stale.bankDescription} ↔ {stale.splitwiseDescription}
+                      </div>
+                      <div className="list-row-meta">
+                        {stale.bankDate ? <span className="mono">{stale.bankDate}</span> : null}
+                        {stale.amountFormatted ? <span className="mono">{stale.amountFormatted}</span> : null}
+                        <span className="badge badge-warn">Stale</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={isPending}
+                      onClick={() => handleUndoStaleSettlement(stale.bankId, stale.splitwiseId)}
+                    >
+                      Unlink
+                    </button>
+                  </div>
+                ))}
+                {props.settlementLinks.slice(0, 50).map((item) => (
+                  <SettlementLinkRow
+                    key={`${item.bankId}-${item.splitwiseId}-${item.recipientName ?? ""}-${item.kind}-${item.contactMapped ? 1 : 0}`}
+                    item={item}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {props.excludedSettlements.length > 0 ? (
+            <section className="card">
+              <div className="card-header">
+                <h2 className="card-title">Excluded settlements ({props.excludedSettlements.length})</h2>
+              </div>
+              <div className="list-group">
+                {props.excludedSettlements.map((r) => (
+                  <div key={`${r.bankId}-${r.splitwiseId}`} className="list-row" style={{ cursor: "default" }}>
+                    <div className="list-row-main">
+                      <div className="list-row-title">
+                        {r.bankDescription} ≠ {r.splitwiseDescription}
+                      </div>
+                      <div className="list-row-meta mono">
+                        {r.bankDate} · {r.amountFormatted}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={isPending}
+                      onClick={() => handleAllowSettlementAgain(r.bankId, r.splitwiseId)}
+                    >
+                      Allow matching again
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           {/* Shared Expenses List */}
           <section className="card">
             <div className="card-header">
@@ -486,36 +666,46 @@ export function ActivityWorkspace(props: Props) {
               </p>
             ) : (
               <div className="list-group">
-                {props.splitwiseExpenses.slice(0, 100).map((exp) => (
-                  <div key={exp.id} className="list-row" style={{ cursor: "default" }}>
-                    <div className="list-row-main">
-                      <div className="list-row-title">{exp.description}</div>
-                      <div className="list-row-meta">
-                        <span className="mono">{exp.date.slice(0, 10)}</span>
-                        <span>
-                          Total {exp.currency} {exp.total}
-                        </span>
-                        {exp.owed !== null ? (
+                {props.splitwiseExpenses.slice(0, 100).map((exp) => {
+                  const settlementMatch = exp.payment && !exp.deleted ? settlementBySplitwiseId.get(exp.id) : undefined;
+                  return (
+                    <div key={exp.id} className="list-row" style={{ cursor: "default" }}>
+                      <div className="list-row-main">
+                        <div className="list-row-title">{exp.description}</div>
+                        <div className="list-row-meta">
+                          <span className="mono">{exp.date.slice(0, 10)}</span>
                           <span>
-                            · Your share {exp.currency} {exp.owed}
+                            Total {exp.currency} {exp.total}
                           </span>
-                        ) : null}
+                          {exp.owed !== null ? (
+                            <span>
+                              · Your share {exp.currency} {exp.owed}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="list-row-right">
+                        {!exp.payment && !exp.deleted ? (
+                          <CategoryPill
+                            source="splitwise"
+                            id={exp.id}
+                            categoryId={exp.categoryId}
+                            categories={props.categories}
+                          />
+                        ) : (
+                          <>
+                            <span className="badge badge-neutral">{exp.deleted ? "Deleted" : "Payment"}</span>
+                            {settlementMatch ? (
+                              <span className="badge badge-purple">
+                                Linked · {settlementMatch.recipientName ?? "Anonymous"}
+                              </span>
+                            ) : null}
+                          </>
+                        )}
                       </div>
                     </div>
-                    <div className="list-row-right">
-                      {!exp.payment && !exp.deleted ? (
-                        <CategoryPill
-                          source="splitwise"
-                          id={exp.id}
-                          categoryId={exp.categoryId}
-                          categories={props.categories}
-                        />
-                      ) : (
-                        <span className="badge badge-neutral">{exp.deleted ? "Deleted" : "Payment"}</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -529,7 +719,7 @@ export function ActivityWorkspace(props: Props) {
   const inspector =
     props.tab === "bank" && activeRow ? (
       <TransactionInspector
-        key={activeRow.txn.id}
+        key={`${activeRow.txn.id}:${activeRow.contact?.name ?? ""}:${activeRow.contact?.isOwn ? 1 : 0}:${activeRow.settlement?.recipientName ?? ""}:${activeRow.settlement?.kind ?? ""}`}
         row={activeRow}
         currencies={props.currencies}
         baseCurrencyCode={props.baseCurrencyCode}
@@ -579,6 +769,7 @@ function TransactionInspector({
 
   const [contactName, setContactName] = useState(row.contact?.name ?? "");
   const [contactIsOwn, setContactIsOwn] = useState(row.contact?.isOwn ?? false);
+  const [settlementName, setSettlementName] = useState(row.settlement?.recipientName ?? "");
 
   const [trackOpen, setTrackOpen] = useState(false);
   const [trackMode, setTrackMode] = useState<PaymentMode>("automatic");
@@ -595,6 +786,7 @@ function TransactionInspector({
     !t.isRefund &&
     t.kind !== "transfer_in" &&
     t.amountMinor > 0 &&
+    row.settlement === null &&
     !(t.kind === "transfer_out" && row.contact?.isOwn);
 
   function handleCategoryChange(nextCatId: number) {
@@ -685,6 +877,69 @@ function TransactionInspector({
       });
     });
   }
+
+  function handleConfirmSettlement(e?: React.FormEvent, includeName = true) {
+    if (e) e.preventDefault();
+    if (!row.settlement) return;
+    const { bankId, splitwiseId } = row.settlement;
+    startTransition(async () => {
+      const res = await confirmSettlementLinkInlineAction({
+        bankId,
+        splitwiseId,
+        recipientName: includeName ? settlementName : undefined
+      });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not confirm settlement link."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement link confirmed");
+    });
+  }
+
+  function handleExcludeSettlement() {
+    if (!row.settlement) return;
+    const { bankId, splitwiseId } = row.settlement;
+    startTransition(async () => {
+      const res = await excludeSettlementLinkInlineAction({ bankId, splitwiseId, excluded: true });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not exclude settlement."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement link dismissed", {
+        onUndo: async () => {
+          const undo = await excludeSettlementLinkInlineAction({ bankId, splitwiseId, excluded: false });
+          if (undo.ok) router.refresh();
+        }
+      });
+    });
+  }
+
+  function handleUndoSettlement() {
+    if (!row.settlement) return;
+    const { bankId, splitwiseId } = row.settlement;
+    startTransition(async () => {
+      const res = await undoSettlementLinkInlineAction({ bankId, splitwiseId });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not unlink settlement."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement unlinked");
+    });
+  }
+
+  const settlementCanMapContact =
+    row.settlement !== null && row.settlement.counterpartyId !== null && row.settlement.counterpartyLast4 !== null;
+  const settlementCanName =
+    row.settlement !== null && (row.settlement.counterpartyId !== null || row.settlement.counterpartyLast4 !== null);
+  const settlementNeedsAction =
+    row.settlement !== null &&
+    (row.settlement.kind !== "confirmed"
+      ? !row.settlement.contactMapped || !row.settlement.recipientName
+      : (settlementCanMapContact && !row.settlement.contactMapped) ||
+        (settlementCanName && !row.settlement.recipientName));
 
   const unit = currencies.find((c) => c.code === t.currencyCode);
   const formattedAmt = unit ? formatMoney(t.amountMinor, unit) : row.amountFormatted;
@@ -781,6 +1036,82 @@ function TransactionInspector({
               ) : null}
             </div>
           </form>
+        </div>
+      ) : null}
+
+      {row.settlement ? (
+        <div className="insp-section">
+          <div className="section-label">Splitwise Settlement</div>
+          <div className="evidence-box">
+            <div className="insp-kv">
+              <span className="insp-kv-label">Status</span>
+              <span className="badge badge-purple">{settlementStatusLabel(row.settlement.kind)}</span>
+            </div>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Splitwise ({row.settlement.splitwiseDate})</span>
+              <span className="mono">{row.settlement.splitwiseFormatted}</span>
+            </div>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Transfer</span>
+              <span className="mono">{row.settlement.transferFormatted}</span>
+            </div>
+            <div className="insp-kv">
+              <span className="insp-kv-label">Rounding delta</span>
+              <span className="mono">{row.settlement.deltaFormatted ?? "Exact"}</span>
+            </div>
+          </div>
+
+          {settlementNeedsAction ? (
+            settlementCanName ? (
+              <form onSubmit={(e) => handleConfirmSettlement(e, true)} className="form-stack" style={{ marginTop: 8 }}>
+                <div className="field">
+                  <label htmlFor="settlement-recipient">Recipient</label>
+                  <input
+                    id="settlement-recipient"
+                    value={settlementName}
+                    onChange={(e) => setSettlementName(e.target.value)}
+                    placeholder="Recipient name…"
+                    maxLength={80}
+                  />
+                </div>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={isPending}>
+                  {row.settlement.recipientName ? "Confirm & link" : "Save name & link"}
+                </button>
+              </form>
+            ) : (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={isPending}
+                  onClick={() => handleConfirmSettlement(undefined, false)}
+                >
+                  Confirm &amp; link
+                </button>
+              </div>
+            )
+          ) : null}
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isPending}
+              onClick={handleExcludeSettlement}
+            >
+              Not the same
+            </button>
+            {row.settlement.kind === "confirmed" ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={isPending}
+                onClick={handleUndoSettlement}
+              >
+                Unlink
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -925,5 +1256,136 @@ function TransactionInspector({
         </button>
       </div>
     </>
+  );
+}
+
+function SettlementLinkRow({ item }: { item: ActivitySettlementLink }) {
+  const router = useRouter();
+  const { notify } = useToast();
+  const [isPending, startTransition] = useTransition();
+  const [nameInput, setNameInput] = useState(item.recipientName ?? "");
+
+  function handleConfirm(e?: React.FormEvent, includeName = true) {
+    if (e) e.preventDefault();
+    startTransition(async () => {
+      const res = await confirmSettlementLinkInlineAction({
+        bankId: item.bankId,
+        splitwiseId: item.splitwiseId,
+        recipientName: includeName ? nameInput : undefined
+      });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not confirm settlement link."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement link confirmed");
+    });
+  }
+
+  function handleExclude() {
+    startTransition(async () => {
+      const res = await excludeSettlementLinkInlineAction({
+        bankId: item.bankId,
+        splitwiseId: item.splitwiseId,
+        excluded: true
+      });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not exclude settlement."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement link dismissed", {
+        onUndo: async () => {
+          const undo = await excludeSettlementLinkInlineAction({
+            bankId: item.bankId,
+            splitwiseId: item.splitwiseId,
+            excluded: false
+          });
+          if (undo.ok) router.refresh();
+        }
+      });
+    });
+  }
+
+  function handleUndo() {
+    startTransition(async () => {
+      const res = await undoSettlementLinkInlineAction({
+        bankId: item.bankId,
+        splitwiseId: item.splitwiseId
+      });
+      if (!res.ok) {
+        notify(settlementActionError(res.errorCode, "Could not unlink settlement."), { tone: "error" });
+        return;
+      }
+      router.refresh();
+      notify("Settlement unlinked");
+    });
+  }
+
+  const canMapContact = item.counterpartyId !== null && item.counterpartyLast4 !== null;
+  const canName = item.counterpartyId !== null || item.counterpartyLast4 !== null;
+  const needsAction =
+    item.kind !== "confirmed"
+      ? !item.contactMapped || !item.recipientName
+      : (canMapContact && !item.contactMapped) || (canName && !item.recipientName);
+
+  return (
+    <div className="list-row" style={{ cursor: "default", flexWrap: "wrap", gap: 8 }}>
+      <div className="list-row-main">
+        <div className="list-row-title">
+          {item.recipientName ?? "Anonymous"} · {item.splitwiseDescription}
+        </div>
+        <div className="list-row-meta">
+          <span className="mono">{item.splitwiseDate}</span>
+          <span>
+            {item.splitwiseFormatted} ↔{" "}
+            {item.counterpartyLast4 ? `***${item.counterpartyLast4} ` : ""}
+            {item.transferFormatted}
+          </span>
+          {item.deltaFormatted ? <span className="badge badge-neutral mono">{item.deltaFormatted}</span> : null}
+          <span className="badge badge-purple">{settlementStatusLabel(item.kind)}</span>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        {needsAction ? (
+          canName ? (
+            <form
+              onSubmit={(e) => handleConfirm(e, true)}
+              style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
+            >
+              <input
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Recipient name…"
+                maxLength={80}
+                aria-label="Recipient name"
+                style={{ width: 170 }}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={isPending}>
+                {item.recipientName ? "Confirm & link" : "Save name & link"}
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isPending}
+              onClick={() => handleConfirm(undefined, false)}
+            >
+              Confirm &amp; link
+            </button>
+          )
+        ) : null}
+        <button type="button" className="btn btn-secondary btn-sm" disabled={isPending} onClick={handleExclude}>
+          Not the same
+        </button>
+        {item.kind === "confirmed" ? (
+          <button type="button" className="btn btn-ghost btn-sm" disabled={isPending} onClick={handleUndo}>
+            Unlink
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }

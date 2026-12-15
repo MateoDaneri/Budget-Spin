@@ -498,6 +498,19 @@
     </tbody>
   </table>
 </section>
+<section class="card" id="splitwise-settlement-links">
+  <h2>Splitwise settlement transfer linking (migration <code class="inline">0011</code>)</h2>
+  <p>Links outgoing Splitwise settlements (<code class="inline">payment = 1</code>, <code class="inline">paid &gt; 0</code>, <code class="inline">owed = 0</code>) to outgoing Itaú bank transfers (<code class="inline">kind = 'transfer_out'</code>) for traceability and rounding-delta visibility, with zero accounting effect on observed spending, real net, or running balance.</p>
+  <table>
+    <thead><tr><th>Component / table</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td><code class="inline">src/db/migrations/0011_splitwise_settlement_links.ts</code></td><td>Resumable expand-only migration (mirrored 1:1 in <code class="inline">src/db/schema.ts</code>) adding <code class="inline">splitwise_imports.counterparty_id</code>, <code class="inline">contacts.splitwise_counterparty_id</code>, <code class="inline">splitwise_counterparties</code>, <code class="inline">splitwise_settlement_links</code> (1:1 unique indexes + <code class="inline">ON DELETE CASCADE</code>), and <code class="inline">splitwise_settlement_exclusions</code>; clears <code class="inline">splitwise_sync_account.full_synced_at</code> so the next Splitwise sync performs one full pass to backfill historical <code class="inline">counterparty_id</code> values.</td></tr>
+      <tr><td><code class="inline">src/splitwise/client.ts</code>, <code class="inline">src/splitwise/store.ts</code></td><td>Extracts only the numeric <code class="inline">counterpartyId</code> on single-recipient active outgoing Splitwise payments (never storing provider names/emails); adds atomic <code class="inline">confirmSettlementLink()</code>, <code class="inline">removeSettlementLink()</code>, <code class="inline">setSettlementExclusion()</code>, and listing helpers scoped to <code class="inline">splitwise_sync_account (singleton = 1)</code> and <code class="inline">LOCAL_USER_ID</code>.</td></tr>
+      <tr><td><code class="inline">src/finance/splitwise-settlements.ts</code></td><td>Pure integer minor-unit matching engine: <code class="inline">settlementToleranceMinor()</code> (5% clamped to <code class="inline">[50, 200]</code> UYU / <code class="inline">[2, 10]</code> other), <code class="inline">confirmableSettlementLink()</code> (±3 UTC days), and 3-pass <code class="inline">matchSplitwiseSettlements()</code> (<code class="inline">confirmed</code> → <code class="inline">auto-mapped</code> → <code class="inline">auto-anonymous</code>) with mutual 1:1 uniqueness and <code class="inline">is_own</code> / commitment / wrong-counterparty guards.</td></tr>
+      <tr><td><code class="inline">src/actions/reconciliation.ts</code>, <code class="inline">app/transactions/page.tsx</code>, <code class="inline">ActivityWorkspace.tsx</code></td><td>Authenticated inline actions (<code class="inline">confirmSettlementLinkInlineAction</code>, <code class="inline">excludeSettlementLinkInlineAction</code>, <code class="inline">undoSettlementLinkInlineAction</code>), Bank tab badges + rounding delta + Inspector naming/association flow (disabling commitment tracking on settlement-linked transfers), and Splitwise tab <strong>Settlement transfers</strong> + <strong>Excluded settlements</strong> cards including stale confirmation recovery.</td></tr>
+    </tbody>
+  </table>
+</section>
 </main>
 
   <footer>

@@ -8,6 +8,7 @@ import { commitmentsModelMigration } from "./0007_commitments_model";
 import { cardPaymentCommitmentMigration } from "./0008_card_payment_commitment";
 import { mergeExpenseGroupsIntoCategoriesMigration } from "./0009_merge_expense_groups_into_categories";
 import { budgetMigratedBillsMigration } from "./0010_budget_migrated_bills";
+import { splitwiseSettlementLinksMigration } from "./0011_splitwise_settlement_links";
 import type { Migration } from "./types";
 
 /**
@@ -25,7 +26,8 @@ export const MIGRATIONS: readonly Migration[] = [
   commitmentsModelMigration,
   cardPaymentCommitmentMigration,
   mergeExpenseGroupsIntoCategoriesMigration,
-  budgetMigratedBillsMigration
+  budgetMigratedBillsMigration,
+  splitwiseSettlementLinksMigration
 ];
 
 export type { Migration } from "./types";

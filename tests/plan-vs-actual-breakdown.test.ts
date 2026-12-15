@@ -165,7 +165,8 @@ describe("buildPlanVsActualBreakdowns", () => {
         owed: "5000.00",
         payment: false,
         deleted: false,
-        categoryId: 10
+        categoryId: 10,
+        counterpartyId: null
       },
       // Friend-paid Splitwise share -> unplanned Splitwise contribution (+1,200)
       {
@@ -178,7 +179,8 @@ describe("buildPlanVsActualBreakdowns", () => {
         owed: "1200.00",
         payment: false,
         deleted: false,
-        categoryId: 10
+        categoryId: 10,
+        counterpartyId: null
       }
     ];
 
